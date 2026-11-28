@@ -200,6 +200,48 @@ fn run_ps(sys: &dyn Sys, script: &str) -> Result<String, String> {
     )
 }
 
+/// Racchiude uno script in un try/catch che intercetta qualunque eccezione imprevista (non
+/// solo quelle già previste dentro `body`) e la trasforma in testo `ERR:...`, invece di
+/// lasciarla sfuggire fino al formattatore di PowerShell. Questo programma lancia
+/// `powershell.exe` senza finestra e con l'output rediretto (vedi `exec()` in
+/// `clean::sys`): su un processo così, un errore non catturato può far sì che PowerShell,
+/// nel tentativo di mostrarlo, sollevi a sua volta un `System.OutOfMemoryException` spurio
+/// (bug noto, visto nei log reali su "App pubblicitarie" e "Windows Media Player"), che
+/// nasconde il vero errore dietro un messaggio fuorviante. Racchiudendo tutto qui, l'unico
+/// errore che può emergere è quello reale, scritto da noi con `Write-Output`.
+fn ps_safe(body: &str) -> String {
+    format!(
+        "$ErrorActionPreference = 'Stop'; try {{ {body} }} catch {{ Write-Output ('ERR:' + $_.Exception.Message) }}"
+    )
+}
+
+/// Attesa tra un tentativo e l'altro di `retry`: nei test sarebbe solo tempo perso (la
+/// logica è la stessa, cambia solo quanto si aspetta davvero).
+#[cfg(test)]
+const RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(1);
+#[cfg(not(test))]
+const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Riprova un'operazione un paio di volte con una breve attesa tra un tentativo e l'altro.
+/// Usato per `dism.exe /ResetBase`, che a volte dà un errore temporaneo di condivisione
+/// (codice 32, "Errore di inizializzazione") se un'operazione precedente sulla stessa
+/// immagine non ha ancora rilasciato il lock: di solito basta aspettare un momento.
+fn retry<F: FnMut() -> Result<String, String>>(
+    attempts: u32,
+    delay: std::time::Duration,
+    mut f: F,
+) -> Result<String, String> {
+    let mut last = Err("nessun tentativo".to_string());
+    for i in 0..attempts.max(1) {
+        last = f();
+        if last.is_ok() || i + 1 == attempts {
+            break;
+        }
+        std::thread::sleep(delay);
+    }
+    last
+}
+
 fn target_arg(t: &Target) -> String {
     match &t.mount {
         Some(m) => format!("-Path {}", ps_quote(&m.to_string_lossy())),
@@ -217,13 +259,13 @@ fn remove_appx(sys: &dyn Sys, t: &Target, prefixes: &[&str]) -> Result<bool, Str
     let script = match &t.mount {
         Some(m) => {
             let m = ps_quote(&m.to_string_lossy());
-            format!(
+            ps_safe(&format!(
                 "$n = 0; $err = ''; foreach($p in {arr}) {{ $v = @(Get-AppxProvisionedPackage -Path {m} | Where-Object {{ $_.DisplayName -like ($p + '*') }}); $n += $v.Count; foreach($x in $v) {{ try {{ Remove-AppxProvisionedPackage -Path {m} -PackageName $x.PackageName -ErrorAction Stop | Out-Null }} catch {{ $err = $_.Exception.Message }} }} }}; Write-Output ('TD:' + $n); if ($err) {{ Write-Output ('ERR:' + $err) }}"
-            )
+            ))
         }
-        None => format!(
+        None => ps_safe(&format!(
             "$n = 0; $err = ''; foreach($p in {arr}) {{ $a = @(Get-AppxPackage -AllUsers -Name ($p + '*')); $v = @(Get-AppxProvisionedPackage -Online | Where-Object {{ $_.DisplayName -like ($p + '*') }}); $n += $a.Count + $v.Count; foreach($x in $a) {{ try {{ Remove-AppxPackage -Package $x.PackageFullName -AllUsers -ErrorAction Stop }} catch {{ $err = $_.Exception.Message }} }}; foreach($x in $v) {{ try {{ Remove-AppxProvisionedPackage -Online -PackageName $x.PackageName -ErrorAction Stop | Out-Null }} catch {{ $err = $_.Exception.Message }} }} }}; Write-Output ('TD:' + $n); if ($err) {{ Write-Output ('ERR:' + $err) }}"
-        ),
+        )),
     };
     let out = run_ps(sys, &script)?;
     match script_error(&out) {
@@ -236,19 +278,27 @@ fn disable_feature(sys: &dyn Sys, t: &Target, name: &str) -> Result<bool, String
     let ta = target_arg(t);
     let remove = if t.is_offline() { " -Remove" } else { "" };
     let n = ps_quote(name);
-    let script = format!(
+    let script = ps_safe(&format!(
         "$f = Get-WindowsOptionalFeature {ta} -FeatureName {n} -ErrorAction SilentlyContinue; if ($f -and $f.State -notlike 'Disabled*') {{ Disable-WindowsOptionalFeature {ta} -FeatureName {n}{remove} -NoRestart -ErrorAction Stop | Out-Null; Write-Output 'TD:1' }} else {{ Write-Output 'TD:0' }}"
-    );
-    run_ps(sys, &script).map(|o| did_something(&o))
+    ));
+    let out = run_ps(sys, &script)?;
+    match script_error(&out) {
+        Some(e) => Err(e),
+        None => Ok(did_something(&out)),
+    }
 }
 
 fn remove_capability(sys: &dyn Sys, t: &Target, prefix: &str) -> Result<bool, String> {
     let ta = target_arg(t);
     let p = ps_quote(prefix);
-    let script = format!(
+    let script = ps_safe(&format!(
         "$c = @(Get-WindowsCapability {ta} | Where-Object {{ $_.Name -like ({p} + '*') -and $_.State -eq 'Installed' }}); foreach($x in $c) {{ Remove-WindowsCapability {ta} -Name $x.Name -ErrorAction Stop | Out-Null }}; Write-Output ('TD:' + $c.Count)"
-    );
-    run_ps(sys, &script).map(|o| did_something(&o))
+    ));
+    let out = run_ps(sys, &script)?;
+    match script_error(&out) {
+        Some(e) => Err(e),
+        None => Ok(did_something(&out)),
+    }
 }
 
 fn delete_path(sys: &dyn Sys, path: &Path) -> Result<bool, String> {
@@ -340,17 +390,21 @@ fn run_act(act: &Act, t: &Target, sys: &dyn Sys, undo: &mut Journal) -> Result<b
             sys.run(prog, args).map(|_| true)
         }
         Act::ResetBase => match &t.mount {
-            Some(m) => sys
-                .run(
-                    "dism",
-                    &[
-                        &format!("/Image:{}", m.display()),
-                        "/Cleanup-Image",
-                        "/StartComponentCleanup",
-                        "/ResetBase",
-                    ],
-                )
-                .map(|_| true),
+            Some(m) => {
+                let image = format!("/Image:{}", m.display());
+                retry(3, RETRY_DELAY, || {
+                    sys.run(
+                        "dism",
+                        &[
+                            &image,
+                            "/Cleanup-Image",
+                            "/StartComponentCleanup",
+                            "/ResetBase",
+                        ],
+                    )
+                })
+                .map(|_| true)
+            }
             None => Ok(false),
         },
     }
@@ -1117,6 +1171,101 @@ mod tests {
         assert!(!did_something("TD:0"));
         assert_eq!(script_error("TD:1\nERR: boom "), Some("boom".into()));
         assert_eq!(script_error("TD:1"), None);
+    }
+
+    /// Visto in un registro reale (ISO, livello Estremo): "App pubblicitarie" e "Windows
+    /// Media Player" fallivano con un fuorviante `System.OutOfMemoryException` sollevato da
+    /// PowerShell nel formattare un errore non catturato, invece del vero problema. Gli
+    /// script per app/funzionalità/capacità sono ora racchiusi in un try/catch che
+    /// intercetta qualunque eccezione (non solo quelle già previste), cosicché il vero
+    /// errore arriva sempre come testo `ERR:...` invece di far scattare quel bug.
+    #[test]
+    fn appx_feature_and_capability_scripts_catch_any_exception() {
+        let sys = FakeSys::default();
+        apply(
+            &[item("news"), item("ie"), item("wsl")],
+            &online(),
+            &sys,
+            &mut noop(),
+        );
+        let c = sys.commands.borrow().clone();
+        let ps: Vec<&String> = c.iter().filter(|l| l.starts_with("powershell")).collect();
+        assert!(!ps.is_empty());
+        for line in ps {
+            assert!(
+                line.contains("$ErrorActionPreference = 'Stop'")
+                    && line.contains("try {")
+                    && line.contains("catch {"),
+                "{line}"
+            );
+        }
+    }
+
+    /// Prima di questa correzione, un'eccezione non prevista in `Disable-WindowsOptionalFeature`
+    /// o in `Get-WindowsCapability` non veniva mai segnalata come voce fallita con un
+    /// messaggio leggibile. Ora sì, grazie al try/catch esterno più il controllo di `ERR:`.
+    /// `wsl`/`quickassist` hanno una sola azione (solo Feature, solo Capability): basta che
+    /// quella fallisca perché l'intera voce sia segnata come fallita (non "fatta in parte").
+    #[test]
+    fn unexpected_feature_and_capability_errors_are_reported_with_a_reason() {
+        let sys = FakeSys::default();
+        reply(&sys, "Get-WindowsOptionalFeature", "ERR:accesso negato");
+        let (rep, _) = apply(&[item("wsl")], &online(), &sys, &mut noop());
+        assert_eq!((rep.done, rep.failed), (0, 1));
+
+        let sys = FakeSys::default();
+        reply(&sys, "Get-WindowsCapability", "ERR:immagine occupata");
+        let (rep, _) = apply(&[item("quickassist")], &online(), &sys, &mut noop());
+        assert_eq!((rep.done, rep.failed), (0, 1));
+    }
+
+    #[test]
+    fn retry_succeeds_once_a_later_attempt_works() {
+        let mut n = 0;
+        let r = retry(3, std::time::Duration::from_millis(1), || {
+            n += 1;
+            if n < 3 {
+                Err("transitorio".to_string())
+            } else {
+                Ok("ok".to_string())
+            }
+        });
+        assert_eq!(r, Ok("ok".to_string()));
+        assert_eq!(n, 3);
+    }
+
+    #[test]
+    fn retry_gives_up_after_the_last_attempt() {
+        let mut n = 0;
+        let r: Result<String, String> = retry(2, std::time::Duration::from_millis(1), || {
+            n += 1;
+            Err("sempre".to_string())
+        });
+        assert_eq!(r, Err("sempre".to_string()));
+        assert_eq!(n, 2);
+    }
+
+    /// DISM a volte dà un errore temporaneo di condivisione subito dopo un'operazione
+    /// precedente sulla stessa immagine (visto in un registro reale: "Componenti superati",
+    /// codice 32, "Errore di inizializzazione"); ResetBase ora riprova un paio di volte.
+    #[test]
+    fn resetbase_retries_on_a_transient_dism_failure() {
+        // FakeSys non distingue il tentativo (fallisce sempre o mai), quindi questo test
+        // verifica solo che ResetBase passi davvero dalla funzione `retry`, provando 3
+        // volte prima di arrendersi; il comportamento "riesce al secondo colpo" è coperto
+        // dal test diretto su `retry`, sopra.
+        let sys = FakeSys::default();
+        let t = Target::offline(Path::new("D:\\mnt"));
+        sys.failing.borrow_mut().push("/ResetBase".to_string());
+        let (rep, _) = apply(&[item("resetbase")], &t, &sys, &mut noop());
+        assert_eq!(rep.failed, 1);
+        let attempts = sys
+            .commands
+            .borrow()
+            .iter()
+            .filter(|c| c.contains("/ResetBase"))
+            .count();
+        assert_eq!(attempts, 3, "deve riprovare 3 volte prima di arrendersi");
     }
 
     #[test]
