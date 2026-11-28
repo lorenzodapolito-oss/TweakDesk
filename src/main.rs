@@ -81,11 +81,36 @@ fn run(open: Option<std::path::PathBuf>) -> eframe::Result {
     last
 }
 
+/// Se gli argomenti chiedono `--reapply <file>` (l'attività pianificata di riapplicazione
+/// persistente rilancia l'eseguibile così), restituisce il percorso del file di selezione;
+/// altrimenti `None`, e il primo argomento (se c'è) va trattato come file da aprire come al
+/// solito.
+fn reapply_arg(args: &[String]) -> Option<std::path::PathBuf> {
+    let i = args.iter().position(|a| a == "--reapply")?;
+    args.get(i + 1).map(std::path::PathBuf::from)
+}
+
 fn main() {
     // Un errore imprevisto (panic) viene scritto in un file invece di chiudere tutto senza dire nulla.
     std::panic::set_hook(Box::new(|info| {
         report_fatal(&error_report("Errore imprevisto.", &info.to_string()));
     }));
+    let args: Vec<String> = std::env::args().collect();
+    // Rilanciato dall'attività pianificata di riapplicazione persistente (vedi
+    // debloat::postboot): riapplica la selezione salvata ed esce, senza aprire nessuna
+    // finestra. Importante soprattutto perché questo ramo gira come SYSTEM, spesso senza
+    // nessuna sessione grafica interattiva: aprire comunque la finestra fallirebbe o resterebbe
+    // appeso.
+    if let Some(sel) = reapply_arg(&args) {
+        let now = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let code = debloat::postboot::run_silent(
+            &clean::sys::RealSys,
+            &sel,
+            &install::config::app_dir().join("BackupDebloat"),
+            &now,
+        );
+        std::process::exit(code);
+    }
     // Un file passato come argomento (doppio clic o trascinamento sull'exe) viene aperto subito.
     let open = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     if let Err(e) = run(open) {

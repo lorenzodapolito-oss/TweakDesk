@@ -6,6 +6,7 @@ pub mod iso;
 pub mod netfix;
 pub mod panel;
 pub mod paths;
+pub mod postboot;
 pub mod target;
 pub mod unattend;
 pub mod uup;

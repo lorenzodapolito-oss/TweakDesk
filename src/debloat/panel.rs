@@ -6,6 +6,7 @@ use crate::debloat::apply::{self, Kind};
 use crate::debloat::catalog::{items_for, Group, Item, Level};
 use crate::debloat::iso::{self, Compression, Edition, IsoMethod, Output, Plan};
 use crate::debloat::netfix;
+use crate::debloat::postboot;
 use crate::debloat::target::Target;
 use crate::debloat::unattend;
 use crate::debloat::uup;
@@ -70,6 +71,8 @@ pub struct DebloatPanel {
     is_admin: bool,
     confirm: bool,
     followup: Option<apply::Followup>,
+    /// Se l'attività pianificata di riapplicazione (vedi `debloat::postboot`) è attiva.
+    postboot_on: bool,
     // ISO
     iso_in: String,
     iso_out: String,
@@ -118,6 +121,7 @@ impl DebloatPanel {
             is_admin: RealSys.is_admin(),
             confirm: false,
             followup: None,
+            postboot_on: postboot::is_task_installed(&RealSys),
             iso_in: String::new(),
             // Preimpostato su install.wim (niente ISO avviabile): più veloce da creare e
             // basta a chi vuole solo un'immagine da applicare con DISM o Dism++.
@@ -274,6 +278,63 @@ impl DebloatPanel {
                 }
                 Err(e) => {
                     let _ = tx.send(Event::Log(Kind::Warn, format!("Registro non salvato: {e}")));
+                }
+            }
+        });
+    }
+
+    /// File dove si salva la selezione da riapplicare a ogni avvio (letto dal ramo
+    /// `--reapply` in `main.rs`, rilanciato dall'attività pianificata).
+    fn postboot_selection_file() -> PathBuf {
+        app_dir().join("riapplica-selezione.json")
+    }
+
+    /// Attiva o disattiva la riapplicazione automatica a ogni avvio (`debloat::postboot`):
+    /// salva la selezione corrente e crea l'attività pianificata, oppure la toglie.
+    fn set_postboot(&mut self, ctx: &egui::Context, on: bool) {
+        self.postboot_on = on;
+        let selected: HashMap<String, bool> = self
+            .inst
+            .iter()
+            .map(|(id, v)| ((*id).to_string(), *v))
+            .collect();
+        self.spawn(ctx, move |tx| {
+            let result = if on {
+                let sel = postboot::Selection::new(selected);
+                let file = Self::postboot_selection_file();
+                (|| -> Result<(), String> {
+                    sel.save(&file)?;
+                    let exe = std::env::current_exe()
+                        .map_err(|e| format!("percorso del programma non trovato: {e}"))?;
+                    postboot::install_task(&RealSys, &exe, &file)
+                })()
+            } else {
+                postboot::remove_task(&RealSys)
+            };
+            match result {
+                Ok(()) if on => {
+                    let _ = tx.send(Event::Log(
+                        Kind::Ok,
+                        "Riapplicazione automatica a ogni avvio attivata.".to_string(),
+                    ));
+                }
+                Ok(()) => {
+                    let _ = tx.send(Event::Log(
+                        Kind::Ok,
+                        "Riapplicazione automatica a ogni avvio disattivata.".to_string(),
+                    ));
+                }
+                Err(e) if on => {
+                    let _ = tx.send(Event::Log(
+                        Kind::Err,
+                        format!("Riapplicazione automatica non attivata: {e}"),
+                    ));
+                }
+                Err(e) => {
+                    let _ = tx.send(Event::Log(
+                        Kind::Err,
+                        format!("Riapplicazione automatica non disattivata: {e}"),
+                    ));
                 }
             }
         });
@@ -588,6 +649,24 @@ impl DebloatPanel {
             if !self.is_admin {
                 ui.label(RichText::new("Servono i permessi di amministratore.").color(theme::WARN));
             }
+        });
+        ui.horizontal_wrapped(|ui| {
+            let mut on = self.postboot_on;
+            if ui
+                .add_enabled(
+                    !self.busy,
+                    egui::Checkbox::new(&mut on, "Mantieni queste scelte a ogni avvio"),
+                )
+                .changed()
+            {
+                self.set_postboot(ctx, on);
+            }
+            ui.label(
+                RichText::new(
+                    "Se Windows Update ripristina qualcosa, viene tolto di nuovo da solo al riavvio.",
+                )
+                .color(theme::MUTED),
+            );
         });
         if let Some(f) = self.followup {
             if let Some(msg) = f.message() {
