@@ -200,6 +200,22 @@ fn run_ps(sys: &dyn Sys, script: &str) -> Result<String, String> {
     )
 }
 
+/// Come `run_ps`, ma riprova un paio di volte se lo script fallisce (sia che il processo
+/// stesso fallisca, sia che segnali `ERR:` nel suo output). Visto in un registro reale,
+/// subito dopo aver montato un'immagine: ogni voce (app, funzionalità, capacità) falliva con
+/// "Impossibile accedere al file. Il file è utilizzato da un altro processo" perché
+/// l'antivirus o l'indicizzazione di Windows stavano ancora scandendo i file appena
+/// estratti. Come per `dism /ResetBase`, di solito basta aspettare un momento e riprovare.
+fn run_ps_retrying(sys: &dyn Sys, script: &str) -> Result<String, String> {
+    retry(3, RETRY_DELAY, || {
+        let out = run_ps(sys, script)?;
+        match script_error(&out) {
+            Some(e) => Err(e),
+            None => Ok(out),
+        }
+    })
+}
+
 /// Racchiude uno script in un try/catch che intercetta qualunque eccezione imprevista (non
 /// solo quelle già previste dentro `body`) e la trasforma in testo `ERR:...`, invece di
 /// lasciarla sfuggire fino al formattatore di PowerShell. Questo programma lancia
@@ -267,11 +283,7 @@ fn remove_appx(sys: &dyn Sys, t: &Target, prefixes: &[&str]) -> Result<bool, Str
             "$n = 0; $err = ''; foreach($p in {arr}) {{ $a = @(Get-AppxPackage -AllUsers -Name ($p + '*')); $v = @(Get-AppxProvisionedPackage -Online | Where-Object {{ $_.DisplayName -like ($p + '*') }}); $n += $a.Count + $v.Count; foreach($x in $a) {{ try {{ Remove-AppxPackage -Package $x.PackageFullName -AllUsers -ErrorAction Stop }} catch {{ $err = $_.Exception.Message }} }}; foreach($x in $v) {{ try {{ Remove-AppxProvisionedPackage -Online -PackageName $x.PackageName -ErrorAction Stop | Out-Null }} catch {{ $err = $_.Exception.Message }} }} }}; Write-Output ('TD:' + $n); if ($err) {{ Write-Output ('ERR:' + $err) }}"
         )),
     };
-    let out = run_ps(sys, &script)?;
-    match script_error(&out) {
-        Some(e) => Err(e),
-        None => Ok(did_something(&out)),
-    }
+    run_ps_retrying(sys, &script).map(|out| did_something(&out))
 }
 
 fn disable_feature(sys: &dyn Sys, t: &Target, name: &str) -> Result<bool, String> {
@@ -281,11 +293,7 @@ fn disable_feature(sys: &dyn Sys, t: &Target, name: &str) -> Result<bool, String
     let script = ps_safe(&format!(
         "$f = Get-WindowsOptionalFeature {ta} -FeatureName {n} -ErrorAction SilentlyContinue; if ($f -and $f.State -notlike 'Disabled*') {{ Disable-WindowsOptionalFeature {ta} -FeatureName {n}{remove} -NoRestart -ErrorAction Stop | Out-Null; Write-Output 'TD:1' }} else {{ Write-Output 'TD:0' }}"
     ));
-    let out = run_ps(sys, &script)?;
-    match script_error(&out) {
-        Some(e) => Err(e),
-        None => Ok(did_something(&out)),
-    }
+    run_ps_retrying(sys, &script).map(|out| did_something(&out))
 }
 
 fn remove_capability(sys: &dyn Sys, t: &Target, prefix: &str) -> Result<bool, String> {
@@ -294,11 +302,7 @@ fn remove_capability(sys: &dyn Sys, t: &Target, prefix: &str) -> Result<bool, St
     let script = ps_safe(&format!(
         "$c = @(Get-WindowsCapability {ta} | Where-Object {{ $_.Name -like ({p} + '*') -and $_.State -eq 'Installed' }}); foreach($x in $c) {{ Remove-WindowsCapability {ta} -Name $x.Name -ErrorAction Stop | Out-Null }}; Write-Output ('TD:' + $c.Count)"
     ));
-    let out = run_ps(sys, &script)?;
-    match script_error(&out) {
-        Some(e) => Err(e),
-        None => Ok(did_something(&out)),
-    }
+    run_ps_retrying(sys, &script).map(|out| did_something(&out))
 }
 
 fn delete_path(sys: &dyn Sys, path: &Path) -> Result<bool, String> {
@@ -1264,6 +1268,30 @@ mod tests {
             .borrow()
             .iter()
             .filter(|c| c.contains("/ResetBase"))
+            .count();
+        assert_eq!(attempts, 3, "deve riprovare 3 volte prima di arrendersi");
+    }
+
+    /// Visto in un registro reale, subito dopo aver montato un'immagine: ogni voce (app,
+    /// funzionalità, capacità) falliva con "Impossibile accedere al file. Il file è
+    /// utilizzato da un altro processo" perché l'antivirus o l'indicizzazione di Windows
+    /// stavano ancora scandendo i file appena estratti. Ora questi script riprovano 3 volte
+    /// prima di arrendersi, proprio come ResetBase.
+    #[test]
+    fn appx_feature_and_capability_scripts_retry_on_a_transient_file_lock() {
+        let sys = FakeSys::default();
+        reply(
+            &sys,
+            "Get-AppxProvisionedPackage -Online",
+            "ERR:Impossibile accedere al file. Il file e' utilizzato da un altro processo.",
+        );
+        let (rep, _) = apply(&[item("news")], &online(), &sys, &mut noop());
+        assert_eq!((rep.done, rep.failed), (0, 1));
+        let attempts = sys
+            .commands
+            .borrow()
+            .iter()
+            .filter(|c| c.starts_with("powershell"))
             .count();
         assert_eq!(attempts, 3, "deve riprovare 3 volte prima di arrendersi");
     }
