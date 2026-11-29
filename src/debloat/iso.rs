@@ -125,6 +125,18 @@ pub struct Plan {
 
 const WORK_SUB: &str = "TweakDesk-ISO";
 
+/// Pausa subito dopo aver montato l'immagine, prima di iniziare ad applicare le voci. Visto
+/// in più registri reali: un antivirus o l'indicizzazione di Windows possono restare per
+/// diversi secondi a scandire i file appena estratti dal mount, bloccando ogni accesso con
+/// "Impossibile accedere al file. Il file è utilizzato da un altro processo" anche dopo i
+/// tentativi automatici già previsti in apply.rs. Aspettare un momento prima di cominciare
+/// riduce quante voci lo incontrano. Zero nei test: sarebbe solo tempo perso, la logica non
+/// cambia.
+#[cfg(test)]
+const MOUNT_SETTLE_DELAY: std::time::Duration = std::time::Duration::from_millis(0);
+#[cfg(not(test))]
+const MOUNT_SETTLE_DELAY: std::time::Duration = std::time::Duration::from_secs(8);
+
 pub fn parse_editions(out: &str) -> Vec<Edition> {
     out.lines()
         .filter_map(|l| {
@@ -606,6 +618,11 @@ fn process_install(
             &format!("Edizione {} di {}: monto l'immagine…", n + 1, indexes.len()),
         );
         mount(sys, &src, *idx, &dir)?;
+        log(
+            Kind::Info,
+            "Aspetto qualche secondo (antivirus o indicizzazione di Windows che scandiscono i file appena estratti)…",
+        );
+        std::thread::sleep(MOUNT_SETTLE_DELAY);
         if let Some(u) = &upd {
             log(
                 Kind::Info,

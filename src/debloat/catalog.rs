@@ -412,8 +412,8 @@ pub const ITEMS: &[Item] = &[
         Feature("Printing-XPSServices-Features"),
     ]),
     it("fax", Componenti, Estremo, "Fax e scanner di Windows", "", Both, &[Feature("FaxServicesClientPackage")]),
+    it("winre", Componenti, Estremo, "Ambiente di ripristino (WinRE)", "Senza WinRE non funzionano «Ripristina il PC» e la riparazione all'avvio.", IsoOnly, &[Delete("System32\\Recovery\\Winre.wim")]),
     // ---------- Componenti: Extra (non nel pulsante "Estremo", solo singolarmente) ----------
-    it("winre", Componenti, Extra, "Ambiente di ripristino (WinRE)", "Senza WinRE non funzionano «Ripristina il PC» e la riparazione all'avvio.", IsoOnly, &[Delete("System32\\Recovery\\Winre.wim")]),
     it("lang_extra", Componenti, Extra, "Riconoscimento vocale, scrittura a mano, OCR e sintesi vocale", "", Both, &[
         Capability("Language.Handwriting"),
         Capability("Language.OCR"),
