@@ -989,6 +989,47 @@ pub fn build(sys: &dyn Sys, plan: &Plan, log: &mut dyn FnMut(Kind, &str)) -> Res
     Ok(())
 }
 
+/// Ferma una creazione ISO rimasta bloccata (visto in un registro reale: `dism.exe` restava
+/// in attesa su un blocco file che non si risolveva da solo) e ripulisce tutto, così si può
+/// riprovare senza dover chiudere TweakDesk: `dism.exe`/`oscdimg.exe` vengono fermati a forza,
+/// ogni immagine WIM rimasta montata viene scartata, la ISO se è ancora montata viene smontata,
+/// e la cartella di lavoro viene cancellata.
+///
+/// Funziona anche mentre una creazione è ancora in corso su un altro thread: fermare questi
+/// processi fa sì che la chiamata bloccante in attesa del loro output torni subito (con un
+/// errore), così quel thread finisce da solo invece di restare bloccato.
+pub fn stop_and_clean(sys: &dyn Sys, plan: &Plan, log: &mut dyn FnMut(Kind, &str)) {
+    for exe in ["dism.exe", "oscdimg.exe"] {
+        if sys.run("taskkill", &["/F", "/T", "/IM", exe]).is_ok() {
+            log(Kind::Info, &format!("{exe}: fermato"));
+        }
+    }
+    match dism(sys, &["/Cleanup-Wim"]) {
+        Ok(_) => log(Kind::Ok, "Immagini montate rimaste aperte: scartate"),
+        Err(e) => log(Kind::Warn, &format!("Pulizia DISM non riuscita: {e}")),
+    }
+    let q = ps_quote(&plan.iso_in.to_string_lossy());
+    let _ = ps(
+        sys,
+        &format!("Dismount-DiskImage -ImagePath {q} | Out-Null"),
+    );
+    let root = paths::safe_root(&plan.work);
+    let work = root.join(WORK_SUB);
+    if work.exists() {
+        match fs::remove_dir_all(&work) {
+            Ok(()) => log(
+                Kind::Ok,
+                &format!("Cartella di lavoro cancellata: {}", work.display()),
+            ),
+            Err(e) => log(
+                Kind::Warn,
+                &format!("Cartella di lavoro non cancellata: {e}"),
+            ),
+        }
+    }
+    log(Kind::Info, "Pronto per riprovare.");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1094,6 +1135,47 @@ mod tests {
         assert!(validate(&p).unwrap_err().contains("esiste già"));
         p.iso_out = p.iso_in.clone();
         assert!(validate(&p).is_err());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn stop_and_clean_kills_stops_discards_and_deletes_the_work_folder() {
+        let d = tmp("stop");
+        let p = plan(&d);
+        let work = paths::safe_root(&p.work).join(WORK_SUB);
+        fs::create_dir_all(work.join("mnt_6")).unwrap();
+        fs::create_dir_all(work.join("iso")).unwrap();
+        fs::write(work.join("iso").join("x"), b"x").unwrap();
+        let sys = FakeSys::default();
+        let mut lines = Vec::new();
+        stop_and_clean(&sys, &p, &mut |k, m| lines.push((k, m.to_string())));
+        let c = sys.commands.borrow().clone();
+        assert!(c
+            .iter()
+            .any(|x| x.contains("taskkill") && x.contains("dism.exe")));
+        assert!(c
+            .iter()
+            .any(|x| x.contains("taskkill") && x.contains("oscdimg.exe")));
+        assert!(c.iter().any(|x| x.contains("/Cleanup-Wim")));
+        assert!(c.iter().any(|x| x.contains("Dismount-DiskImage")));
+        assert!(!work.exists(), "la cartella di lavoro deve sparire");
+        assert!(lines.iter().any(|(_, m)| m.contains("dism.exe: fermato")));
+        assert!(lines
+            .iter()
+            .any(|(_, m)| m.contains("Cartella di lavoro cancellata")));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn stop_and_clean_does_not_fail_when_there_is_nothing_to_clean() {
+        // Nessuna cartella di lavoro, nessun processo da fermare (FakeSys fa comunque finta
+        // che taskkill riesca per default, ma qui conta solo che non vada in panico).
+        let d = tmp("stop_vuoto");
+        let p = plan(&d);
+        let sys = FakeSys::default();
+        let mut lines = Vec::new();
+        stop_and_clean(&sys, &p, &mut |k, m| lines.push((k, m.to_string())));
+        assert!(lines.iter().any(|(_, m)| m == "Pronto per riprovare."));
         let _ = fs::remove_dir_all(&d);
     }
 

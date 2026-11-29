@@ -70,6 +70,8 @@ pub struct DebloatPanel {
     rx: Receiver<Event>,
     is_admin: bool,
     confirm: bool,
+    /// Conferma per "Interrompi e ripulisci" nella scheda ISO (vedi `iso::stop_and_clean`).
+    confirm_stop: bool,
     followup: Option<apply::Followup>,
     /// Se l'attività pianificata di riapplicazione (vedi `debloat::postboot`) è attiva.
     postboot_on: bool,
@@ -120,6 +122,7 @@ impl DebloatPanel {
             rx,
             is_admin: RealSys.is_admin(),
             confirm: false,
+            confirm_stop: false,
             followup: None,
             postboot_on: postboot::is_task_installed(&RealSys),
             iso_in: String::new(),
@@ -526,6 +529,24 @@ impl DebloatPanel {
                     let _ = tx.send(Event::Log(Kind::Warn, format!("Registro non salvato: {e}")));
                 }
             }
+        });
+    }
+
+    /// Ferma una creazione ISO rimasta bloccata (vedi `iso::stop_and_clean`) e ripulisce,
+    /// così si può riprovare senza chiudere TweakDesk. Gira in un thread a parte come le
+    /// altre operazioni: anche se una creazione è ancora bloccata su un altro thread in
+    /// attesa di `dism.exe`, fermare quel processo da qui lo sblocca (vedi i commenti su
+    /// `stop_and_clean`).
+    fn stop_clean_iso(&mut self, ctx: &egui::Context) {
+        let plan = self.plan();
+        self.say(
+            theme::LOG_INFO,
+            "Interrompo ed elimino la cartella di lavoro…",
+        );
+        self.spawn(ctx, move |tx| {
+            iso::stop_and_clean(&RealSys, &plan, &mut |k, m| {
+                let _ = tx.send(Event::Log(k, m.to_string()));
+            });
         });
     }
 
@@ -943,6 +964,21 @@ impl DebloatPanel {
                 ui.label(RichText::new("Prima leggi le edizioni della ISO.").color(theme::MUTED));
             }
             ui.add_space(8.0);
+            if ui
+                .add_enabled(self.is_admin, egui::Button::new("Interrompi e ripulisci"))
+                .on_hover_text(
+                    "Ferma dism.exe/oscdimg.exe se sono rimasti bloccati (es. su un blocco file \
+                     che non si risolve da solo), scarta ogni immagine ancora montata e cancella \
+                     la cartella di lavoro. Usalo se la creazione resta ferma a lungo su una \
+                     voce, o prima di riprovare dopo un errore del genere.",
+                )
+                .clicked()
+            {
+                self.confirm_stop = true;
+            }
+            if !self.is_admin {
+                ui.label(RichText::new("Servono i permessi di amministratore.").color(theme::WARN));
+            }
         });
     }
 
@@ -1000,6 +1036,24 @@ impl DebloatPanel {
                         }
                         if ui.button("Annulla").clicked() {
                             self.confirm = false;
+                        }
+                    });
+                });
+        }
+        if self.confirm_stop {
+            egui::Window::new("Interrompere e ripulire?")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(&ctx, |ui| {
+                    ui.label("Ferma a forza dism.exe e oscdimg.exe se sono in esecuzione, scarta ogni immagine Windows ancora montata e cancella tutta la cartella di lavoro: qualunque creazione ISO in corso si interrompe e va rifatta da capo.");
+                    ui.horizontal(|ui| {
+                        if Self::big_button(ui, "Interrompi e ripulisci", theme::WARN, true) {
+                            self.confirm_stop = false;
+                            self.stop_clean_iso(&ctx);
+                        }
+                        if ui.button("Annulla").clicked() {
+                            self.confirm_stop = false;
                         }
                     });
                 });
