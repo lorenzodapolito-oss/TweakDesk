@@ -137,6 +137,13 @@ const MOUNT_SETTLE_DELAY: std::time::Duration = std::time::Duration::from_millis
 #[cfg(not(test))]
 const MOUNT_SETTLE_DELAY: std::time::Duration = std::time::Duration::from_secs(8);
 
+/// Attesa tra un tentativo e l'altro di cancellare la cartella di lavoro in
+/// `stop_and_clean`, se il primo fallisce. Zero nei test: sarebbe solo tempo perso.
+#[cfg(test)]
+const CLEAN_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(0);
+#[cfg(not(test))]
+const CLEAN_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+
 pub fn parse_editions(out: &str) -> Vec<Edition> {
     out.lines()
         .filter_map(|l| {
@@ -1016,6 +1023,20 @@ pub fn build(sys: &dyn Sys, plan: &Plan, log: &mut dyn FnMut(Kind, &str)) -> Res
 /// processi fa sì che la chiamata bloccante in attesa del loro output torni subito (con un
 /// errore), così quel thread finisce da solo invece di restare bloccato.
 pub fn stop_and_clean(sys: &dyn Sys, plan: &Plan, log: &mut dyn FnMut(Kind, &str)) {
+    // Quello che di solito resta davvero bloccato non è dism.exe (mount/unmount sono
+    // veloci), ma uno script di TweakDesk in corso (Get-AppxProvisionedPackage,
+    // Get-WindowsCapability, Get-WindowsOptionalFeature...), in attesa di un blocco file che
+    // non si risolve da solo. Lo riconosciamo dagli stessi argomenti che usiamo sempre noi
+    // (-NoProfile -NonInteractive, vedi run_ps): una sessione aperta dall'utente (terminale,
+    // VS Code...) non li ha quasi mai insieme, quindi non viene toccata.
+    if let Ok(out) = ps(
+        sys,
+        "$p = @(Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { $_.CommandLine -like '*-NoProfile*' -and $_.CommandLine -like '*-NonInteractive*' }); foreach ($x in $p) { Stop-Process -Id $x.ProcessId -Force -ErrorAction SilentlyContinue }; Write-Output $p.Count",
+    ) {
+        if out.trim() != "0" && !out.trim().is_empty() {
+            log(Kind::Info, "Script di TweakDesk rimasti bloccati: fermati");
+        }
+    }
     for exe in ["dism.exe", "oscdimg.exe"] {
         if sys.run("taskkill", &["/F", "/T", "/IM", exe]).is_ok() {
             log(Kind::Info, &format!("{exe}: fermato"));
@@ -1033,7 +1054,18 @@ pub fn stop_and_clean(sys: &dyn Sys, plan: &Plan, log: &mut dyn FnMut(Kind, &str
     let root = paths::safe_root(&plan.work);
     let work = root.join(WORK_SUB);
     if work.exists() {
-        match fs::remove_dir_all(&work) {
+        // Un processo appena fermato può restare per un istante aggrappato alla cartella
+        // (l'antivirus che lo stava scandendo, per esempio): un paio di tentativi con una
+        // breve attesa bastano di solito.
+        let mut result = fs::remove_dir_all(&work);
+        for _ in 0..2 {
+            if result.is_ok() {
+                break;
+            }
+            std::thread::sleep(CLEAN_RETRY_DELAY);
+            result = fs::remove_dir_all(&work);
+        }
+        match result {
             Ok(()) => log(
                 Kind::Ok,
                 &format!("Cartella di lavoro cancellata: {}", work.display()),
@@ -1180,6 +1212,30 @@ mod tests {
         assert!(lines
             .iter()
             .any(|(_, m)| m.contains("Cartella di lavoro cancellata")));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn stop_and_clean_stops_a_stuck_tweakdesk_powershell_script() {
+        // Simuliamo uno script nostro (Get-AppxProvisionedPackage, ecc.) rimasto bloccato:
+        // il comando Get-CimInstance/Stop-Process deve essere lanciato, e se riporta un
+        // conteggio diverso da zero dobbiamo dirlo nel log.
+        let d = tmp("stop_ps");
+        let p = plan(&d);
+        let sys = FakeSys::default();
+        sys.responses
+            .borrow_mut()
+            .push(("-NonInteractive".to_string(), "1".to_string()));
+        let mut lines = Vec::new();
+        stop_and_clean(&sys, &p, &mut |k, m| lines.push((k, m.to_string())));
+        let c = sys.commands.borrow().clone();
+        assert!(c.iter().any(|x| x.contains("Get-CimInstance")
+            && x.contains("-NoProfile")
+            && x.contains("-NonInteractive")
+            && x.contains("Stop-Process")));
+        assert!(lines
+            .iter()
+            .any(|(_, m)| m.contains("Script di TweakDesk rimasti bloccati: fermati")));
         let _ = fs::remove_dir_all(&d);
     }
 
