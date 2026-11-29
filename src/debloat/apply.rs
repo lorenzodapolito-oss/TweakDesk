@@ -487,17 +487,28 @@ pub fn apply_full(
         steps: Vec::new(),
         save,
     };
-    if let Err(e) = t.load_hives(sys) {
-        log(Kind::Err, &e);
-        rep.failed = items.len();
-        return (rep, Vec::new());
-    }
     let total = items.len();
+    // Nelle immagini i rami di registro (SOFTWARE/SYSTEM/NTUSER) sono caricati con `reg load`,
+    // che blocca quei file finché restano caricati. App, funzionalità e capacità (e
+    // /ResetBase) passano invece dall'API di DISM, che ha bisogno di accedere esattamente
+    // agli stessi file: se li teniamo caricati anche mentre giriamo quelle azioni, DISM le
+    // trova bloccate e falliscono con "Impossibile accedere al file. Il file è utilizzato da
+    // un altro processo" (visto in registri reali su quasi ogni voce del genere, e nella
+    // voce "Recall" che mescola un valore di registro con una funzionalità: il primo riusciva,
+    // la seconda no). Qui i rami restano caricati solo quando serve davvero, caricati o
+    // scaricati appena il tipo di azione cambia.
+    let mut hives_loaded = false;
     for (n, item) in items.iter().enumerate() {
         progress(n, total, item.label);
         let mut applied = false;
         let mut failed: Option<String> = None;
         for act in item.acts {
+            if let Some(want) = act_needs_hives(act) {
+                if let Err(e) = ensure_hives(t, sys, &mut hives_loaded, want) {
+                    failed = Some(e);
+                    continue;
+                }
+            }
             match run_act(act, t, sys, &mut undo) {
                 Ok(true) => applied = true,
                 Ok(false) => {}
@@ -529,8 +540,37 @@ pub fn apply_full(
         }
     }
     progress(total, total, "");
-    t.unload_hives(sys);
+    if hives_loaded {
+        t.unload_hives(sys);
+    }
     (rep, undo.steps)
+}
+
+/// `Some(true)` se l'azione legge/scrive dentro i rami di registro caricati dell'immagine e
+/// quindi ha bisogno che siano caricati; `Some(false)` se invece usa l'API di DISM sugli
+/// stessi file e ha bisogno che NON lo siano; `None` se non le riguarda (file, comandi solo
+/// sul sistema in uso).
+fn act_needs_hives(act: &Act) -> Option<bool> {
+    match act {
+        Act::Reg { .. } | Act::RegDel { .. } | Act::Svc { .. } => Some(true),
+        Act::Appx(_) | Act::Feature(_) | Act::Capability(_) | Act::ResetBase => Some(false),
+        Act::Task(_) | Act::Delete(_) | Act::Cmd(_, _) => None,
+    }
+}
+
+/// Porta lo stato dei rami caricati a quello voluto (solo per un'immagine: online non carica
+/// mai nulla). Non fa niente se è già nello stato giusto.
+fn ensure_hives(t: &Target, sys: &dyn Sys, loaded: &mut bool, want: bool) -> Result<(), String> {
+    if !t.is_offline() || *loaded == want {
+        return Ok(());
+    }
+    if want {
+        t.load_hives(sys)?;
+    } else {
+        t.unload_hives(sys);
+    }
+    *loaded = want;
+    Ok(())
 }
 
 /// Riporta indietro le modifiche: registro, servizi, attività pianificate e piano energetico.
@@ -785,6 +825,32 @@ mod tests {
         assert!(c.iter().any(|x| x.contains("HKLM\\zTD_SOFTWARE\\SOFTWARE")
             || x.contains("HKLM\\zTD_SOFTWARE\\Policies")));
         assert!(c.last().unwrap().starts_with("reg unload"));
+    }
+
+    #[test]
+    fn offline_mixed_item_unloads_hives_before_the_dism_act() {
+        // "recall" mescola un valore di registro e una funzionalità: in un registro reale la
+        // funzionalità falliva con "file in uso" perché i rami di registro dell'immagine
+        // restavano caricati (reg load tiene bloccati gli stessi file SOFTWARE/SYSTEM che
+        // serve a DISM). Qui controlliamo che i rami vengano scaricati PRIMA dello script
+        // della funzionalità, e ricaricati solo se dopo serve di nuovo il registro.
+        let sys = FakeSys::default();
+        let t = Target::offline(Path::new("D:\\mnt"));
+        let (rep, _) = apply(&[item("recall"), item("telemetry")], &t, &sys, &mut noop());
+        assert_eq!(rep.done, 2, "nessuna delle due voci deve fallire");
+        let c = sys.commands.borrow().clone();
+        let unload = c.iter().position(|x| x.starts_with("reg unload")).unwrap();
+        let feature = c
+            .iter()
+            .position(|x| x.contains("Disable-WindowsOptionalFeature") && x.contains("'Recall'"))
+            .unwrap();
+        assert!(
+            unload < feature,
+            "i rami vanno scaricati prima di girare lo script della funzionalità"
+        );
+        // "telemetry" viene dopo e ha di nuovo bisogno del registro: i rami vengono
+        // ricaricati un'altra volta.
+        assert!(c.iter().filter(|x| x.starts_with("reg load")).count() >= 2);
     }
 
     #[test]

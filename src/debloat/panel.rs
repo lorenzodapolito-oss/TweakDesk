@@ -952,13 +952,13 @@ impl DebloatPanel {
             ui.add_space(10.0);
             ui.label(
                 RichText::new(
-                    "Consiglio: prima di avviare, sospendi un attimo l'antivirus (Windows \
-                     Defender, Bitdefender, ecc.). Mentre l'immagine è montata, una scansione \
-                     continua dei file appena estratti può bloccare quasi ogni voce con «file \
-                     utilizzato da un altro processo». Lo riattivi a build finita.",
+                    "Se capita ancora di vedere «file utilizzato da un altro processo» su \
+                     molte voci, prova a sospendere un attimo l'antivirus (Windows Defender, \
+                     Bitdefender, ecc.) prima di avviare: a volte una scansione dei file appena \
+                     estratti si sovrappone. Lo riattivi a build finita.",
                 )
                 .small()
-                .color(theme::WARN),
+                .color(theme::MUTED),
             );
             let ready = !self.busy
                 && self.is_admin
