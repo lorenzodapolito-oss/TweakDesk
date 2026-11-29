@@ -950,6 +950,16 @@ impl DebloatPanel {
             ui.label(RichText::new("Voci da applicare a ogni edizione").strong().size(16.0));
             Self::items_ui(ui, true, &mut self.iso_items);
             ui.add_space(10.0);
+            ui.label(
+                RichText::new(
+                    "Consiglio: prima di avviare, sospendi un attimo l'antivirus (Windows \
+                     Defender, Bitdefender, ecc.). Mentre l'immagine è montata, una scansione \
+                     continua dei file appena estratti può bloccare quasi ogni voce con «file \
+                     utilizzato da un altro processo». Lo riattivi a build finita.",
+                )
+                .small()
+                .color(theme::WARN),
+            );
             let ready = !self.busy
                 && self.is_admin
                 && self.editions.iter().any(|(_, on)| *on);
