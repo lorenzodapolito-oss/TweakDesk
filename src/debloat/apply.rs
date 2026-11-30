@@ -408,6 +408,7 @@ fn run_act(act: &Act, t: &Target, sys: &dyn Sys, undo: &mut Journal) -> Result<b
                     )
                 })
                 .map(|_| true)
+                .map_err(|e| resetbase_pending_ops_message(&e))
             }
             None => Ok(false),
         },
@@ -544,6 +545,25 @@ pub fn apply_full(
         t.unload_hives(sys);
     }
     (rep, undo.steps)
+}
+
+/// Riformula l'errore "operazioni in sospeso" di /ResetBase (DISM 0x800f0806): non è un
+/// guasto di TweakDesk né qualcosa risolvibile cambiando l'ordine delle voci. È un limite
+/// noto di DISM quando l'immagine ha già pacchetti (tipicamente .NET, o modifiche a
+/// funzionalità) che possono completarsi solo avviando davvero quel sistema, non da un
+/// semplice mount offline — capita anche con altri programmi di personalizzazione delle
+/// immagini, a prescindere da cosa TweakDesk abbia fatto prima.
+fn resetbase_pending_ops_message(e: &str) -> String {
+    if e.contains("0x800f0806") {
+        "l'immagine ha già operazioni di servicing in sospeso: si possono completare solo \
+         avviandola davvero, non da un mount offline (è un limite di DISM, non un guasto di \
+         TweakDesk). Per liberare comunque lo spazio dei componenti superati, dopo \
+         l'installazione usa Pulizia disco → Pulisci file di sistema, oppure esegui da \
+         amministratore «dism /online /Cleanup-Image /StartComponentCleanup /ResetBase»."
+            .to_string()
+    } else {
+        e.to_string()
+    }
 }
 
 /// `Some(true)` se l'azione legge/scrive dentro i rami di registro caricati dell'immagine e
@@ -1336,6 +1356,31 @@ mod tests {
             .filter(|c| c.contains("/ResetBase"))
             .count();
         assert_eq!(attempts, 3, "deve riprovare 3 volte prima di arrendersi");
+    }
+
+    #[test]
+    fn resetbase_pending_ops_error_is_explained_in_italian() {
+        // Visto in un registro reale anche eseguendo ResetBase per primo, prima di qualunque
+        // funzionalità o capacità: l'immagine di partenza aveva già operazioni di servicing
+        // in sospeso (tipico di pacchetti come .NET, che si completano solo avviando
+        // davvero il sistema). Non è un guasto di TweakDesk: il messaggio deve dirlo invece
+        // di mostrare solo il codice DISM.
+        let msg = resetbase_pending_ops_message(
+            "Errore: 0x800f0806\n\nImpossibile completare l'operazione. Sono presenti \
+             operazioni in sospeso.",
+        );
+        assert!(msg.contains("servicing in sospeso"));
+        assert!(msg.contains("non un guasto di TweakDesk"));
+        assert!(!msg.contains("0x800f0806"));
+    }
+
+    #[test]
+    fn other_resetbase_errors_are_left_as_they_are() {
+        let msg = resetbase_pending_ops_message(
+            "Errore: 32\n\nErrore di inizializzazione.\nIl file è utilizzato da un altro processo.",
+        );
+        assert!(msg.contains("Errore: 32"));
+        assert!(!msg.contains("servicing in sospeso"));
     }
 
     /// Visto in un registro reale, subito dopo aver montato un'immagine: ogni voce (app,
