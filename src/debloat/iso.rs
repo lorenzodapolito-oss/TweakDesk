@@ -5,7 +5,7 @@
 use crate::clean::engine::Env;
 use crate::clean::sys::Sys;
 use crate::debloat::apply::{self, Kind};
-use crate::debloat::catalog::{items_for, Item};
+use crate::debloat::catalog::{items_for, Act, Item};
 use crate::debloat::paths;
 use crate::debloat::target::{join_rel, ps_quote, Target};
 use crate::debloat::unattend;
@@ -587,6 +587,22 @@ fn write_panther_unattend(dir: &Path, u: &unattend::Options) -> Result<(), Strin
     fs::write(&f, xml).map_err(|e| format!("{}: {e}", f.display()))
 }
 
+/// Porta in testa le voci con /ResetBase (pulizia dei componenti superati): su un'immagine
+/// offline, DISM rifiuta di farlo se nella stessa immagine sono già state disattivate
+/// funzionalità o capacità non ancora "confermate" (errore 0x800f0806, "operazioni in
+/// sospeso", visto in un registro reale subito dopo che la correzione del registro caricato
+/// ha permesso a quelle disattivazioni di riuscire). Eseguirlo prima di toccare qualunque
+/// funzionalità/capacità evita quel conflitto, perché a quel punto l'immagine è ancora
+/// "pulita" rispetto a questa sessione.
+fn resetbase_first<'a>(items: &[&'a Item]) -> Vec<&'a Item> {
+    let (mut first, rest): (Vec<&Item>, Vec<&Item>) = items
+        .iter()
+        .copied()
+        .partition(|i| i.acts.iter().any(|a| matches!(a, Act::ResetBase)));
+    first.extend(rest);
+    first
+}
+
 fn process_install(
     sys: &dyn Sys,
     plan: &Plan,
@@ -641,7 +657,8 @@ fn process_install(
             }
         }
         let target = Target::offline(&dir);
-        let (rep, _undo) = apply::apply(items, &target, sys, log);
+        let ordered = resetbase_first(items);
+        let (rep, _undo) = apply::apply(&ordered, &target, sys, log);
         log(
             Kind::Info,
             &format!(
@@ -1084,6 +1101,34 @@ mod tests {
     use super::*;
     use crate::clean::sys::fake::FakeSys;
     use std::collections::HashMap;
+
+    fn cat_item(id: &str) -> &'static Item {
+        items_for(true).find(|i| i.id == id).unwrap()
+    }
+
+    #[test]
+    fn resetbase_first_moves_resetbase_before_everything_else() {
+        let items = [
+            cat_item("hyperv"),
+            cat_item("telemetry"),
+            cat_item("resetbase"),
+        ];
+        let refs: Vec<&Item> = items.to_vec();
+        let ordered = resetbase_first(&refs);
+        assert_eq!(ordered[0].id, "resetbase");
+        // Le altre voci restano nello stesso ordine relativo fra loro.
+        assert_eq!(ordered[1].id, "hyperv");
+        assert_eq!(ordered[2].id, "telemetry");
+    }
+
+    #[test]
+    fn resetbase_first_does_nothing_when_there_is_no_resetbase() {
+        let items = [cat_item("hyperv"), cat_item("telemetry")];
+        let refs: Vec<&Item> = items.to_vec();
+        let ordered = resetbase_first(&refs);
+        assert_eq!(ordered[0].id, "hyperv");
+        assert_eq!(ordered[1].id, "telemetry");
+    }
 
     fn tmp(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("tdiso_{}_{tag}", std::process::id()));
