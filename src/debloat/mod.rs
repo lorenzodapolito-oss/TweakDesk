@@ -5,6 +5,7 @@ pub mod catalog;
 pub mod iso;
 pub mod netfix;
 pub mod panel;
+pub mod ps;
 pub mod paths;
 pub mod postboot;
 pub mod target;

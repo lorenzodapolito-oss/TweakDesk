@@ -70,17 +70,11 @@ pub fn plain_file_name(path: &Path, n: usize) -> String {
 /// Spazio libero (byte) sul disco del percorso; `None` se non si riesce a leggerlo.
 pub fn free_bytes(sys: &dyn Sys, path: &Path) -> Option<u64> {
     let d = drive_of(&path.to_string_lossy())?;
-    let out = sys
-        .run(
-            "powershell",
-            &[
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                &format!("(Get-PSDrive -Name {d} -PSProvider FileSystem).Free"),
-            ],
-        )
-        .ok()?;
+    let out = crate::debloat::ps::run(
+        sys,
+        &format!("(Get-PSDrive -Name {d} -PSProvider FileSystem).Free"),
+    )
+    .ok()?;
     out.trim().parse().ok()
 }
 

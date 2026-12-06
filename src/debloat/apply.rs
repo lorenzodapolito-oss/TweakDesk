@@ -194,10 +194,7 @@ fn prior(sys: &dyn Sys, key: &str, name: &str) -> Option<Undo> {
 }
 
 fn run_ps(sys: &dyn Sys, script: &str) -> Result<String, String> {
-    sys.run(
-        "powershell",
-        &["-NoProfile", "-NonInteractive", "-Command", script],
-    )
+    crate::debloat::ps::run(sys, script)
 }
 
 /// Come `run_ps`, ma riprova un paio di volte se lo script fallisce (sia che il processo

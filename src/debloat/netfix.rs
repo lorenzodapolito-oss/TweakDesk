@@ -97,19 +97,7 @@ pub fn fix_hosts(path: &Path, log: &mut dyn FnMut(Kind, &str)) -> Result<usize, 
     Ok(removed.len())
 }
 
-fn ps(sys: &dyn Sys, script: &str) -> Result<String, String> {
-    sys.run(
-        "powershell",
-        &[
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            script,
-        ],
-    )
-}
+use crate::debloat::ps::run as ps;
 
 /// Indirizzi IP presenti nell'output (uno per riga).
 pub fn parse_ips(out: &str) -> Vec<String> {

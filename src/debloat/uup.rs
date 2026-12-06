@@ -12,18 +12,7 @@ use std::path::{Path, PathBuf};
 const SCRIPT: &str = "uup_download_windows.cmd";
 const NEED_BYTES: u64 = 30_000_000_000;
 
-fn ps(sys: &dyn Sys, script: &str) -> Result<String, String> {
-    sys.run(
-        "powershell",
-        &[
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            script,
-        ],
-    )
-}
+use crate::debloat::ps::run as ps;
 
 /// Cerca lo script nella cartella o in una sottocartella (alcuni zip ne hanno una).
 pub fn find_script(dir: &Path) -> Option<PathBuf> {

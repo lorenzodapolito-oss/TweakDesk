@@ -164,18 +164,7 @@ pub fn parse_drive_letter(out: &str) -> Option<char> {
     (it.next().is_none() && c.is_ascii_alphabetic()).then(|| c.to_ascii_uppercase())
 }
 
-fn ps(sys: &dyn Sys, script: &str) -> Result<String, String> {
-    sys.run(
-        "powershell",
-        &[
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            script,
-        ],
-    )
-}
+use crate::debloat::ps::run as ps;
 
 /// Cerca `oscdimg.exe` (fa parte del Windows ADK).
 pub fn find_oscdimg(env: &dyn Env) -> Option<PathBuf> {
@@ -279,12 +268,13 @@ pub fn validate(p: &Plan) -> Result<(), String> {
     if !is_ext(&p.iso_out, want_ext) {
         return Err(format!("Il file di uscita deve finire con .{want_ext}"));
     }
-    let out_dir = p
-        .iso_out
+    if p.iso_out
         .parent()
         .filter(|d| !d.as_os_str().is_empty() && d.is_dir())
-        .ok_or("La cartella della ISO di uscita non esiste")?;
-    let _ = out_dir;
+        .is_none()
+    {
+        return Err("La cartella della ISO di uscita non esiste".into());
+    }
     if p.iso_out.exists() {
         return Err(format!(
             "{} esiste già: scegli un altro nome (non lo sovrascrivo)",
@@ -424,20 +414,40 @@ fn export(
     .map(|_| ())
 }
 
+/// Sostituisce `old` con `new`. L'originale viene prima spostato da parte (`.tdbak`): se la
+/// sostituzione fallisce, si rimette com'era, così non resta mai senza nessuno dei due file.
+/// Prima veniva cancellato subito: un errore dopo quel punto perdeva boot.wim/install.wim.
 fn replace_file(new: &Path, old: &Path) -> Result<(), String> {
     if !new.is_file() {
         return Err(format!("File non creato: {}", new.display()));
     }
-    if old.exists() {
-        fs::remove_file(old).map_err(|e| format!("{}: {e}", old.display()))?;
+    let bak = old.with_extension("tdbak");
+    let had_old = old.exists();
+    if had_old {
+        if bak.exists() {
+            fs::remove_file(&bak).map_err(|e| format!("{}: {e}", bak.display()))?;
+        }
+        fs::rename(old, &bak).map_err(|e| format!("{}: {e}", old.display()))?;
     }
-    fs::rename(new, old)
-        .or_else(|_| {
-            fs::copy(new, old)
-                .map(|_| ())
-                .and_then(|()| fs::remove_file(new))
-        })
-        .map_err(|e| format!("{}: {e}", old.display()))
+    let moved = fs::rename(new, old).or_else(|_| {
+        fs::copy(new, old)
+            .map(|_| ())
+            .and_then(|()| fs::remove_file(new))
+    });
+    match moved {
+        Ok(()) => {
+            if had_old {
+                let _ = fs::remove_file(&bak);
+            }
+            Ok(())
+        }
+        Err(e) => {
+            if had_old {
+                let _ = fs::rename(&bak, old);
+            }
+            Err(format!("{}: {e}", old.display()))
+        }
+    }
 }
 
 /// Modifica `boot.wim`: pulizia e salto dei controlli di installazione.
@@ -1135,6 +1145,28 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn replace_file_swaps_content_and_leaves_no_backup() {
+        let d = tmp("replace_ok");
+        let old = d.join("boot.wim");
+        let new = d.join("boot.new.wim");
+        fs::write(&old, b"vecchio").unwrap();
+        fs::write(&new, b"nuovo").unwrap();
+        replace_file(&new, &old).unwrap();
+        assert_eq!(fs::read(&old).unwrap(), b"nuovo");
+        assert!(!new.exists());
+        assert!(!d.join("boot.tdbak").exists());
+    }
+
+    #[test]
+    fn replace_file_keeps_old_when_new_is_missing() {
+        let d = tmp("replace_missing");
+        let old = d.join("boot.wim");
+        fs::write(&old, b"vecchio").unwrap();
+        assert!(replace_file(&d.join("mancante.wim"), &old).is_err());
+        assert_eq!(fs::read(&old).unwrap(), b"vecchio");
     }
 
     fn touch(p: &Path) {
