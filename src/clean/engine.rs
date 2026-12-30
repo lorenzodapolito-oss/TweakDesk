@@ -284,9 +284,13 @@ fn run_action(a: Action, sys: &dyn Sys, env: &dyn Env) -> Result<(), String> {
                 "icacls",
                 &[&dir, "/grant", "*S-1-5-32-544:F", "/t", "/c", "/q"],
             )?;
+            // Come in debloat::delete_path: non dichiarare successo se la cartella resta.
+            let safe = dir.replace('\'', "''");
             let cmd = format!(
-                "Remove-Item -LiteralPath '{}' -Recurse -Force -ErrorAction SilentlyContinue",
-                dir.replace('\'', "''")
+                "$ErrorActionPreference = 'Stop'; \
+                 $p = '{safe}'; \
+                 Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue; \
+                 if (Test-Path -LiteralPath $p) {{ throw \"impossibile eliminare $p\" }}"
             );
             sys.run("powershell", &["-NoProfile", "-Command", &cmd])
                 .map(|_| ())

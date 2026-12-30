@@ -305,7 +305,7 @@ fn remove_capability(sys: &dyn Sys, t: &Target, prefix: &str) -> Result<bool, St
 fn delete_path(sys: &dyn Sys, path: &Path) -> Result<bool, String> {
     let p = ps_quote(&path.to_string_lossy());
     let script = format!(
-        "$p = {p}; if (Test-Path -Path $p) {{ icacls $p /setowner *S-1-5-32-544 /t /c /q | Out-Null; icacls $p /grant *S-1-5-32-544:F /t /c /q | Out-Null; Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue; Write-Output 'TD:1' }} else {{ Write-Output 'TD:0' }}"
+        "$p = {p}; if (Test-Path -Path $p) {{ icacls $p /setowner *S-1-5-32-544 /t /c /q | Out-Null; icacls $p /grant *S-1-5-32-544:F /t /c /q | Out-Null; Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue; if (Test-Path -Path $p) {{ Write-Output 'TD:0'; Write-Output ('ERR:impossibile eliminare ' + $p) }} else {{ Write-Output 'TD:1' }} }} else {{ Write-Output 'TD:0' }}"
     );
     run_ps(sys, &script).map(|o| did_something(&o))
 }
@@ -328,8 +328,10 @@ fn run_act(act: &Act, t: &Target, sys: &dyn Sys, undo: &mut Journal) -> Result<b
                     undo.record(u);
                 }
             }
+            // l'errore di reg.exe non dice quale chiave: lo aggiungiamo, così "Accesso negato" si capisce
             sys.run("reg", &reg_args(&k, name, kind_name(*kind), data))
                 .map(|_| true)
+                .map_err(|e| format!("{k}\\{name}: {e}"))
         }
         Act::RegDel { key, name } => {
             let k = t.map_key(key)?;
@@ -345,7 +347,9 @@ fn run_act(act: &Act, t: &Target, sys: &dyn Sys, undo: &mut Journal) -> Result<b
                     undo.record(u);
                 }
             }
-            sys.reg_delete_value(&k, name).map(|()| true)
+            sys.reg_delete_value(&k, name)
+                .map(|()| true)
+                .map_err(|e| format!("{k}\\{name}: {e}"))
         }
         Act::Svc { name, start } => {
             let k = t.map_key(&format!(
@@ -364,6 +368,7 @@ fn run_act(act: &Act, t: &Target, sys: &dyn Sys, undo: &mut Journal) -> Result<b
                 &reg_args(&k, "Start", "REG_DWORD", &start.to_string()),
             )
             .map(|_| true)
+            .map_err(|e| format!("{k}\\Start: {e}"))
         }
         Act::Task(path) => {
             if t.is_offline() {
@@ -499,20 +504,26 @@ pub fn apply_full(
     for (n, item) in items.iter().enumerate() {
         progress(n, total, item.label);
         let mut applied = false;
-        let mut failed: Option<String> = None;
+        let mut failures: Vec<String> = Vec::new();
         for act in item.acts {
             if let Some(want) = act_needs_hives(act) {
                 if let Err(e) = ensure_hives(t, sys, &mut hives_loaded, want) {
-                    failed = Some(e);
+                    failures.push(e);
                     continue;
                 }
             }
             match run_act(act, t, sys, &mut undo) {
                 Ok(true) => applied = true,
                 Ok(false) => {}
-                Err(e) => failed = Some(e),
+                Err(e) => failures.push(e),
             }
         }
+        failures.dedup();
+        let failed = if failures.is_empty() {
+            None
+        } else {
+            Some(failures.join("; "))
+        };
         match (applied, failed) {
             (false, Some(e)) => {
                 rep.failed += 1;
@@ -937,6 +948,18 @@ mod tests {
         apply(&[item("tasks_telemetry")], &t, &sys, &mut noop());
         let c = sys.commands.borrow().clone();
         assert!(c.iter().any(|x| x.contains("System32/Tasks")));
+    }
+
+    #[test]
+    fn multi_reg_item_reports_which_value_failed() {
+        let sys = FakeSys::default();
+        sys.failing
+            .borrow_mut()
+            .push("Policies\\Microsoft\\Dsh".to_string());
+        let (rep, _) = apply(&[item("task_chat")], &online(), &sys, &mut noop());
+        assert_eq!(rep.failed + rep.done, 1);
+        let all = rep.failed_items.join(" ") + &rep.done_items.join(" ");
+        assert!(all.contains("Dsh"), "{all}");
     }
 
     #[test]

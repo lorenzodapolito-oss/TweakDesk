@@ -1,4 +1,5 @@
 @echo off
+rem Il programma finito va in AmbienteRust\dist\TweakDesk.
 rem Scarica (o aggiorna) e compila TweakDesk. Metti questo file in AmbienteRust.
 title Costruisci TweakDesk
 set "ROOT=%~dp0"
@@ -37,7 +38,7 @@ rem e la copia darebbe "Accesso negato": lo richiudiamo anche qui, con un attimo
 taskkill /f /im TweakDesk.exe >nul 2>&1
 if not errorlevel 1 timeout /t 2 /nobreak >nul
 
-set "OUT=%PROG%\TweakDesk\dist\TweakDesk-portable"
+set "OUT=%ROOT%\dist\TweakDesk"
 set "TENTATIVI=0"
 :copia
 if exist "%OUT%" rmdir /s /q "%OUT%" 2>nul
