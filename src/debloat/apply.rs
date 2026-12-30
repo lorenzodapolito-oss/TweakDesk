@@ -329,9 +329,14 @@ fn run_act(act: &Act, t: &Target, sys: &dyn Sys, undo: &mut Journal) -> Result<b
                 }
             }
             // l'errore di reg.exe non dice quale chiave: lo aggiungiamo, così "Accesso negato" si capisce
-            sys.run("reg", &reg_args(&k, name, kind_name(*kind), data))
-                .map(|_| true)
-                .map_err(|e| format!("{k}\\{name}: {e}"))
+            match sys.run("reg", &reg_args(&k, name, kind_name(*kind), data)) {
+                Ok(_) => Ok(true),
+                // Windows 11 protegge questo valore anche dall'amministratore: il suo
+                // effetto è già coperto dal criterio Dsh della stessa voce, quindi
+                // il rifiuto non conta come errore.
+                Err(_) if name.eq_ignore_ascii_case("TaskbarDa") => Ok(false),
+                Err(e) => Err(format!("{k}\\{name}: {e}")),
+            }
         }
         Act::RegDel { key, name } => {
             let k = t.map_key(key)?;
@@ -960,6 +965,14 @@ mod tests {
         assert_eq!(rep.failed + rep.done, 1);
         let all = rep.failed_items.join(" ") + &rep.done_items.join(" ");
         assert!(all.contains("Dsh"), "{all}");
+    }
+
+    #[test]
+    fn protected_taskbar_da_refusal_is_not_a_failure() {
+        let sys = FakeSys::default();
+        sys.failing.borrow_mut().push("TaskbarDa".to_string());
+        let (rep, _) = apply(&[item("task_chat")], &online(), &sys, &mut noop());
+        assert_eq!((rep.done, rep.failed), (1, 0), "{:?}", rep.failed_items);
     }
 
     #[test]
