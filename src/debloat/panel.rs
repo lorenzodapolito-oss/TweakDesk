@@ -3,7 +3,7 @@
 use crate::clean::engine::RealEnv;
 use crate::clean::sys::{RealSys, Sys};
 use crate::debloat::apply::{self, Kind};
-use crate::debloat::catalog::{items_for, Group, Item, Level};
+use crate::debloat::catalog::{items_for, Group, Item, Level, QUIET};
 use crate::debloat::iso::{self, Compression, Edition, IsoMethod, Output, Plan};
 use crate::debloat::netfix;
 use crate::debloat::postboot;
@@ -45,6 +45,13 @@ type Checked = HashMap<&'static str, bool>;
 pub fn preset(iso: bool, up_to: Option<Level>) -> Checked {
     items_for(iso)
         .map(|i| (i.id, up_to.is_some_and(|l| i.level <= l)))
+        .collect()
+}
+
+/// Preset «Silenzioso»: solo le voci che riducono i processi in background (`catalog::QUIET`).
+pub fn preset_quiet(iso: bool) -> Checked {
+    items_for(iso)
+        .map(|i| (i.id, QUIET.contains(&i.id)))
         .collect()
 }
 
@@ -573,6 +580,15 @@ impl DebloatPanel {
             }
             if ui.button("Estremo").clicked() {
                 *checked = preset(iso, Some(Level::Estremo));
+            }
+            if ui
+                .button("Silenzioso")
+                .on_hover_text(
+                    "Meno processi in background, senza toccare Update, Defender, Store e stampa",
+                )
+                .clicked()
+            {
+                *checked = preset_quiet(iso);
             }
             if ui.button("Nessuna").clicked() {
                 *checked = preset(iso, None);

@@ -144,6 +144,89 @@ fn disable_task(sys: &dyn Sys, path: &str, undo: &mut Journal) -> Result<bool, S
         .map(|_| true)
 }
 
+/// Come `disable_task`, ma il nome può finire con `*` (tutte le attività che iniziano così).
+fn disable_tasks(sys: &dyn Sys, path: &str, undo: &mut Journal) -> Result<bool, String> {
+    if !path.ends_with('*') {
+        return disable_task(sys, path, undo);
+    }
+    let (dir, pattern) = path
+        .rsplit_once('\\')
+        .ok_or("percorso attività non valido")?;
+    let dir = format!("{dir}\\");
+    let script = format!(
+        "Get-ScheduledTask -TaskPath {} -TaskName {} -ErrorAction SilentlyContinue | ForEach-Object {{ Write-Output ('TN:' + $_.TaskName) }}",
+        ps_quote(&dir),
+        ps_quote(pattern)
+    );
+    let out = run_ps(sys, &script)?;
+    let mut changed = false;
+    let mut err = None;
+    for name in out.lines().filter_map(|l| l.trim().strip_prefix("TN:")) {
+        match disable_task(sys, &format!("{dir}{name}"), undo) {
+            Ok(c) => changed |= c,
+            Err(e) => err = Some(format!("{name}: {e}")),
+        }
+    }
+    match err {
+        Some(e) => Err(e),
+        None => Ok(changed),
+    }
+}
+
+/// Nell'immagine le attività che corrispondono a `path` (con l'eventuale `*` finale).
+fn offline_task_names(t: &Target, path: &str) -> Result<Vec<String>, String> {
+    let Some(prefix) = path.strip_suffix('*') else {
+        return Ok(vec![path.to_string()]);
+    };
+    let (dir, start) = prefix
+        .rsplit_once('\\')
+        .ok_or("percorso attività non valido")?;
+    let folder = crate::debloat::target::join_rel(&t.windows, &format!("System32\\Tasks{dir}"));
+    let start = start.to_lowercase();
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Ok(Vec::new());
+    };
+    Ok(entries
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.to_lowercase().starts_with(&start))
+        .map(|n| format!("{dir}\\{n}"))
+        .collect())
+}
+
+/// Toglie un'attività da un'immagine: la registrazione in TaskCache (quella che l'Utilità di
+/// pianificazione legge davvero) e poi il file XML. Cancellare il solo file lascerebbe
+/// nel registro un'attività «danneggiata».
+fn remove_tasks_offline(t: &Target, sys: &dyn Sys, path: &str) -> Result<bool, String> {
+    const CACHE: &str =
+        "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Schedule\\TaskCache";
+    let mut changed = false;
+    for name in offline_task_names(t, path)? {
+        let tree = t.map_key(&format!("{CACHE}\\Tree{name}"))?;
+        let values = sys.reg_query(&tree);
+        if let Some(id) = values.iter().find(|v| v.name.eq_ignore_ascii_case("Id")) {
+            for sub in ["Plain", "Logon", "Boot", "Maintenance"] {
+                // l'attività sta in uno solo di questi indici: gli altri non esistono
+                let key = t.map_key(&format!("{CACHE}\\{sub}\\{}", id.data))?;
+                let _ = sys.run("reg", &["delete", &key, "/f"]);
+            }
+            let key = t.map_key(&format!("{CACHE}\\Tasks\\{}", id.data))?;
+            sys.run("reg", &["delete", &key, "/f"])
+                .map_err(|e| format!("{name}: {e}"))?;
+        }
+        if !values.is_empty() {
+            sys.run("reg", &["delete", &tree, "/f"])
+                .map_err(|e| format!("{name}: {e}"))?;
+            changed = true;
+        }
+        let file = safe_join(&t.windows, &format!("System32\\Tasks{name}"))
+            .ok_or("percorso attività non valido")?;
+        changed |= delete_path(sys, &file)?;
+    }
+    Ok(changed)
+}
+
 fn kind_name(k: RegKind) -> &'static str {
     match k {
         RegKind::Dword => "REG_DWORD",
@@ -377,11 +460,9 @@ fn run_act(act: &Act, t: &Target, sys: &dyn Sys, undo: &mut Journal) -> Result<b
         }
         Act::Task(path) => {
             if t.is_offline() {
-                let p = safe_join(&t.windows, &format!("System32\\Tasks{path}"))
-                    .ok_or("percorso attività non valido")?;
-                delete_path(sys, &p)
+                remove_tasks_offline(t, sys, path)
             } else {
-                disable_task(sys, path, undo)
+                disable_tasks(sys, path, undo)
             }
         }
         Act::Delete(rel) => {
@@ -585,9 +666,9 @@ fn resetbase_pending_ops_message(e: &str) -> String {
 /// sul sistema in uso).
 fn act_needs_hives(act: &Act) -> Option<bool> {
     match act {
-        Act::Reg { .. } | Act::RegDel { .. } | Act::Svc { .. } => Some(true),
+        Act::Reg { .. } | Act::RegDel { .. } | Act::Svc { .. } | Act::Task(_) => Some(true),
         Act::Appx(_) | Act::Feature(_) | Act::Capability(_) | Act::ResetBase => Some(false),
-        Act::Task(_) | Act::Delete(_) | Act::Cmd(_, _) => None,
+        Act::Delete(_) | Act::Cmd(_, _) => None,
     }
 }
 
@@ -953,6 +1034,18 @@ mod tests {
         apply(&[item("tasks_telemetry")], &t, &sys, &mut noop());
         let c = sys.commands.borrow().clone();
         assert!(c.iter().any(|x| x.contains("System32/Tasks")));
+    }
+
+    #[test]
+    fn offline_tasks_are_removed_from_the_task_cache_too() {
+        let sys = FakeSys::default();
+        let t = Target::offline(Path::new("/mnt/img"));
+        let tree = "HKLM\\zTD_SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Schedule\\TaskCache\\Tree\\A\\B";
+        sys.add(tree, "Id", "REG_SZ", "{123}");
+        assert_eq!(remove_tasks_offline(&t, &sys, "\\A\\B"), Ok(true));
+        let c = sys.commands.borrow().join("\n");
+        assert!(c.contains("TaskCache\\Tasks\\{123}"), "{c}");
+        assert!(c.contains("TaskCache\\Tree\\A\\B"), "{c}");
     }
 
     #[test]

@@ -267,10 +267,16 @@ pub(super) fn write_panther_unattend(dir: &Path, u: &unattend::Options) -> Resul
 /// funzionalità/capacità evita quel conflitto, perché a quel punto l'immagine è ancora
 /// "pulita" rispetto a questa sessione.
 pub(super) fn resetbase_first<'a>(items: &[&'a Item]) -> Vec<&'a Item> {
-    let (mut first, rest): (Vec<&Item>, Vec<&Item>) = items
+    let (mut first, mut rest): (Vec<&Item>, Vec<&Item>) = items
         .iter()
         .copied()
         .partition(|i| i.acts.iter().any(|a| matches!(a, Act::ResetBase)));
+    // servizi e attività dopo app e funzionalità, che possono portarne via alcuni
+    rest.sort_by_key(|i| {
+        i.acts
+            .iter()
+            .any(|a| matches!(a, Act::Svc { .. } | Act::Task(_)))
+    });
     first.extend(rest);
     first
 }
