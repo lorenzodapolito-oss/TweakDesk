@@ -1,0 +1,30 @@
+[package]
+name = "puliziadesk"
+version = "1.0.0"
+edition = "2021"
+description = "PuliziaDesk - pulizia di Windows e avvio automatico"
+authors = ["Lorenzo D'Apolito"]
+license = "MIT"
+
+# Progetto a sé: non dipende da TweakDesk.
+[workspace]
+
+[dependencies]
+eframe = { version = "0.36", default-features = false, features = ["default_fonts", "glow", "wgpu", "wayland", "x11"] }
+rfd = "0.17"
+regex = "1"
+chrono = "0.4"
+
+[build-dependencies]
+winresource = "0.1"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
