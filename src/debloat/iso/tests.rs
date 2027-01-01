@@ -901,7 +901,7 @@ fn boot_bypass_stops_when_the_registry_cannot_be_written_or_unloaded() {
         };
         sys.failing.borrow_mut().push(broken.into());
         let mut log = Vec::new();
-        let r = process_boot(&sys, &p, &iso, &work, &mut |_, m| log.push(m.to_string()));
+        let r = process_boot(&sys, &p, &iso, &work, false, &mut |_, m| log.push(m.to_string()));
         assert!(r.is_err(), "{broken}");
         assert!(!log.iter().any(|m| m.contains("controlli di installazione disattivati")));
         let c = sys.commands.borrow();
@@ -909,4 +909,16 @@ fn boot_bypass_stops_when_the_registry_cannot_be_written_or_unloaded() {
         assert!(c.iter().any(|x| x.contains("/Discard")), "{c:?}");
         let _ = fs::remove_dir_all(&d);
     }
+}
+
+#[test]
+fn legacy_setup_is_written_into_boot_image() {
+    let dir = std::env::temp_dir().join(format!("td_legacy_{}", std::process::id()));
+    image::use_legacy_setup(&dir).unwrap();
+    let ini = std::fs::read_to_string(dir.join("Windows/System32/winpeshl.ini")).unwrap();
+    assert_eq!(
+        ini,
+        "[LaunchApps]\r\n%SYSTEMDRIVE%\\sources\\setup.exe, /legacy\r\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

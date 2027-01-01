@@ -152,27 +152,51 @@ fn bypass_checks(sys: &dyn Sys, dir: &Path) -> Result<(), String> {
     })
 }
 
-/// Modifica `boot.wim`: pulizia e salto dei controlli di installazione.
+/// Fa partire il programma di installazione precedente: quello nuovo di Windows 11 24H2+
+/// si blocca se `install.wim` non contiene l'ambiente di ripristino (Winre.wim).
+pub(super) fn use_legacy_setup(boot_dir: &Path) -> Result<(), String> {
+    let sys32 = boot_dir.join("Windows").join("System32");
+    fs::create_dir_all(&sys32).map_err(|e| format!("{}: {e}", sys32.display()))?;
+    let f = sys32.join("winpeshl.ini");
+    fs::write(
+        &f,
+        "[LaunchApps]\r\n%SYSTEMDRIVE%\\sources\\setup.exe, /legacy\r\n",
+    )
+    .map_err(|e| format!("{}: {e}", f.display()))
+}
+
+/// Modifica `boot.wim`: pulizia, salto dei controlli e, senza WinRE, vecchio Setup.
 pub(super) fn process_boot(
     sys: &dyn Sys,
     plan: &Plan,
     iso: &Path,
     work: &Path,
+    legacy_setup: bool,
     log: &mut dyn FnMut(Kind, &str),
 ) -> Result<(), String> {
     let boot = iso.join("sources").join("boot.wim");
     if !boot.is_file() {
+        if legacy_setup {
+            return Err("boot.wim non trovato: senza di esso la ISO senza WinRE non si installa".into());
+        }
         log(Kind::Warn, "boot.wim non trovato: salto");
         return Ok(());
     }
-    if !(plan.boot_clean || plan.boot_bypass || plan.boot_setup_only) {
+    if !(legacy_setup || plan.boot_clean || plan.boot_bypass || plan.boot_setup_only) {
         return Ok(());
     }
-    if plan.boot_clean || plan.boot_bypass {
+    if legacy_setup || plan.boot_clean || plan.boot_bypass {
         let dir = work.join("mnt_boot");
         log(Kind::Info, "boot.wim: monto l'immagine Setup (indice 2)…");
         mount(sys, &boot, 2, &dir)?;
         let r: Result<(), String> = (|| {
+            if legacy_setup {
+                use_legacy_setup(&dir)?;
+                log(
+                    Kind::Ok,
+                    "boot.wim: senza WinRE, l'installazione userà il programma precedente",
+                );
+            }
             if plan.boot_bypass {
                 bypass_checks(sys, &dir)?;
                 log(Kind::Ok, "boot.wim: controlli di installazione disattivati");
@@ -305,7 +329,7 @@ pub(super) fn process_install(
     work: &Path,
     items: &[&Item],
     log: &mut dyn FnMut(Kind, &str),
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let sources = iso.join("sources");
     let wim = sources.join("install.wim");
     let esd = sources.join("install.esd");
@@ -329,6 +353,7 @@ pub(super) fn process_install(
     };
 
     let upd = stage_updates(plan, work)?;
+    let mut no_winre = false;
     for (n, idx) in indexes.iter().enumerate() {
         let dir = work.join(format!("mnt_{idx}"));
         log(
@@ -351,12 +376,6 @@ pub(super) fn process_install(
                 return Err(format!("Aggiornamenti non integrati: {e}"));
             }
         }
-        if !dir.join("Windows/System32/Recovery/Winre.wim").is_file() {
-            log(
-                Kind::Warn,
-                "ATTENZIONE: nell'immagine di partenza manca l'ambiente di ripristino (Winre.wim). Windows 11 24H2 e successivi si bloccano durante l'installazione: ricomincia da una ISO originale di Microsoft.",
-            );
-        }
         let target = Target::offline(&dir);
         let ordered = resetbase_first(items);
         let (rep, _undo) = apply::apply(&ordered, &target, sys, log);
@@ -367,6 +386,8 @@ pub(super) fn process_install(
                 rep.done, rep.skipped, rep.failed
             ),
         );
+        let sys32 = dir.join("Windows").join("System32");
+        no_winre |= sys32.is_dir() && !sys32.join("Recovery").join("Winre.wim").is_file();
         if plan.compact_registry {
             match apply::compact_hives(&target, sys, work) {
                 Ok(c) => log(Kind::Ok, &format!("Registro compattato ({c} rami)")),
@@ -431,7 +452,7 @@ pub(super) fn process_install(
                 .map_or(String::new(), |n| n.to_string_lossy().to_string())
         ),
     );
-    Ok(())
+    Ok(no_winre)
 }
 
 /// Toglie file inutili dalla radice della ISO.
@@ -472,12 +493,18 @@ pub fn process(
     log: &mut dyn FnMut(Kind, &str),
 ) -> Result<(), String> {
     let items = selected_items(&plan.items)?;
-    process_install(sys, plan, iso, work, &items, log)?;
+    let no_winre = process_install(sys, plan, iso, work, &items, log)?;
     if plan.output != Output::Iso {
+        if no_winre {
+            log(
+                Kind::Warn,
+                "L'immagine non ha WinRE: su Windows 11 24H2+ il programma di installazione nuovo si blocca. Crea il file .iso, oppure durante l'installazione scegli «Versione precedente del programma di installazione».",
+            );
+        }
         // boot.wim, i file da togliere e autounattend.xml riguardano solo una ISO avviabile.
         return Ok(());
     }
-    process_boot(sys, plan, iso, work, log)?;
+    process_boot(sys, plan, iso, work, no_winre, log)?;
     if plan.delete_files {
         let removed = delete_iso_files(iso, &plan.keep_langs);
         log(

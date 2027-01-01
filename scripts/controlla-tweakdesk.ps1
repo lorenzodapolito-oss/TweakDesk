@@ -478,6 +478,9 @@ $Voci = @(
     @{ id = 'fax'; gruppo = 'Componenti di Windows'; livello = 'Estremo'; nome = 'Fax e scanner di Windows'; azioni = @(
         @{ t = 'feature'; n = 'FaxServicesClientPackage' }
     ) }
+    @{ id = 'winre'; gruppo = 'Componenti di Windows'; livello = 'Estremo'; nome = 'Ambiente di ripristino (WinRE)'; azioni = @(
+        @{ t = 'delete'; n = 'System32\Recovery\Winre.wim' }
+    ) }
     @{ id = 'lang_extra'; gruppo = 'Componenti di Windows'; livello = 'Extra'; nome = 'Riconoscimento vocale, scrittura a mano, OCR e sintesi vocale'; azioni = @(
         @{ t = 'capability'; n = 'Language.Handwriting' }
         @{ t = 'capability'; n = 'Language.OCR' }
