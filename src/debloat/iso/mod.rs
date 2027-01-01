@@ -214,7 +214,8 @@ pub fn validate(p: &Plan) -> Result<(), String> {
     if p.editions.is_empty() {
         return Err("Scegli almeno un'edizione da tenere".into());
     }
-    if p.output == Output::Iso && !p.oscdimg.is_file() {
+    // Con IMAPI l'ADK non serve: oscdimg, se c'è, fa solo da ripiego.
+    if p.output == Output::Iso && p.method == IsoMethod::Oscdimg && !p.oscdimg.is_file() {
         return Err(
             "oscdimg.exe non trovato: installa il Windows ADK (Deployment Tools) o indica il file"
                 .into(),
@@ -233,6 +234,13 @@ pub fn validate(p: &Plan) -> Result<(), String> {
         unattend::validate(u)?;
     }
     Ok(())
+}
+
+/// Spazio minimo per lavorare: copia della ISO, nuova immagine e ISO di uscita (tre volte la
+/// ISO), più le immagini montate e i file temporanei di DISM, che non dipendono da quella.
+/// È una soglia sotto la quale non si parte, non una garanzia che basti.
+fn min_work_space(iso_size: u64) -> u64 {
+    iso_size.saturating_mul(3).saturating_add(10_000_000_000)
 }
 
 fn drive_label(name: &str) -> String {
@@ -308,13 +316,16 @@ pub fn build(sys: &dyn Sys, plan: &Plan, log: &mut dyn FnMut(Kind, &str)) -> Res
     }
     let work = root.join(WORK_SUB);
     paths::check_work(&work)?;
-    let iso_size = fs::metadata(&plan.iso_in).map(|m| m.len()).unwrap_or(0);
-    paths::check_space(sys, &root, iso_size.saturating_mul(3))?;
     let iso = work.join("iso");
     let _ = dism(sys, &["/Cleanup-Wim"]);
     if work.exists() {
         fs::remove_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
     }
+    // Dopo aver tolto la lavorazione precedente, che altrimenti risulterebbe spazio occupato.
+    let iso_size = fs::metadata(&plan.iso_in).map(|m| m.len()).unwrap_or(0);
+    paths::check_space(sys, &root, min_work_space(iso_size)).map_err(|e| {
+        format!("{e}. È il minimo stimato: con aggiornamenti o più edizioni ne può servire di più")
+    })?;
     fs::create_dir_all(&iso).map_err(|e| format!("{}: {e}", iso.display()))?;
 
     log(Kind::Info, "Monto la ISO e copio i file…");

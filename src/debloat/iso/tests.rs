@@ -846,7 +846,67 @@ fn low_disk_space_stops_before_copying() {
     sys.responses
         .borrow_mut()
         .push(("Get-PSDrive".into(), "10".into()));
-    // Su Linux il percorso non ha lettera: il controllo non si applica, il build prosegue.
-    assert!(build(&sys, &p, &mut |_, _| {}).is_ok());
+    let e = build(&sys, &p, &mut |_, _| {}).unwrap_err();
+    assert!(e.contains("Spazio insufficiente") && e.contains("minimo stimato"), "{e}");
+    assert!(!sys.commands.borrow().iter().any(|x| x.contains("robocopy")));
+    assert_eq!(min_work_space(6_000_000_000), 28_000_000_000);
     let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn oscdimg_is_required_only_for_its_own_method() {
+    let d = tmp("adk");
+    let mut p = plan(&d);
+    p.oscdimg = d.join("manca.exe");
+    assert!(validate(&p).is_ok());
+    p.method = IsoMethod::Oscdimg;
+    assert!(validate(&p).unwrap_err().contains("oscdimg"));
+}
+
+#[test]
+fn a_failed_export_keeps_the_original_install_image() {
+    let d = tmp("keep_wim");
+    let mut p = plan(&d);
+    p.compression = Compression::Esd;
+    p.unattend = None;
+    let iso = d.join("iso");
+    touch(&iso.join("sources/install.wim"));
+    let work = d.join("w");
+    fs::create_dir_all(&work).unwrap();
+    // Nessun hook: DISM «riesce» ma il file nuovo non c'è.
+    let sys = FakeSys {
+        admin: true,
+        ..FakeSys::default()
+    };
+    p.boot_clean = false;
+    p.boot_bypass = false;
+    p.boot_setup_only = false;
+    assert!(process(&sys, &p, &iso, &work, &mut |_, _| {}).is_err());
+    assert!(iso.join("sources/install.wim").is_file());
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn boot_bypass_stops_when_the_registry_cannot_be_written_or_unloaded() {
+    for broken in ["BypassRAMCheck", "reg unload HKLM\\zTD_BOOT"] {
+        let d = tmp("boot_reg");
+        let p = plan(&d);
+        let iso = d.join("iso");
+        touch(&iso.join("sources/boot.wim"));
+        let work = d.join("w");
+        fs::create_dir_all(&work).unwrap();
+        let sys = FakeSys {
+            admin: true,
+            ..FakeSys::default()
+        };
+        sys.failing.borrow_mut().push(broken.into());
+        let mut log = Vec::new();
+        let r = process_boot(&sys, &p, &iso, &work, &mut |_, m| log.push(m.to_string()));
+        assert!(r.is_err(), "{broken}");
+        assert!(!log.iter().any(|m| m.contains("controlli di installazione disattivati")));
+        let c = sys.commands.borrow();
+        assert!(c.iter().any(|x| x.contains("reg unload")));
+        assert!(c.iter().any(|x| x.contains("/Discard")), "{c:?}");
+        let _ = fs::remove_dir_all(&d);
+    }
 }
