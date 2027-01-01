@@ -521,7 +521,6 @@ pub const ITEMS: &[Item] = &[
         Feature("Printing-XPSServices-Features"),
     ]),
     it("fax", Componenti, Estremo, "Fax e scanner di Windows", "", Both, &[Feature("FaxServicesClientPackage")]),
-    it("winre", Componenti, Estremo, "Ambiente di ripristino (WinRE)", "Senza WinRE non funzionano «Ripristina il PC» e la riparazione all'avvio.", IsoOnly, &[Delete("System32\\Recovery\\Winre.wim")]),
     // ---------- Componenti: Extra (non nel pulsante "Estremo", solo singolarmente) ----------
     it("lang_extra", Componenti, Extra, "Riconoscimento vocale, scrittura a mano, OCR e sintesi vocale", "", Both, &[
         Capability("Language.Handwriting"),
@@ -607,7 +606,6 @@ mod tests {
             "wu_complete",
             "winsxs_deep",
             "edge",
-            "winre",
             "resetbase",
         ] {
             let i = ITEMS.iter().find(|i| i.id == id).unwrap();
@@ -626,6 +624,17 @@ mod tests {
         }
         for g in Group::ALL {
             assert!(ITEMS.iter().any(|i| i.group == g));
+        }
+    }
+
+    /// Windows 11 24H2 e successivi non si installano se l'immagine non ha Winre.wim.
+    #[test]
+    fn winre_is_never_removed() {
+        for i in ITEMS {
+            for a in i.acts {
+                let s = format!("{a:?}").to_lowercase();
+                assert!(!s.contains("winre"), "{}", i.id);
+            }
         }
     }
 

@@ -351,6 +351,12 @@ pub(super) fn process_install(
                 return Err(format!("Aggiornamenti non integrati: {e}"));
             }
         }
+        if !dir.join("Windows/System32/Recovery/Winre.wim").is_file() {
+            log(
+                Kind::Warn,
+                "ATTENZIONE: nell'immagine di partenza manca l'ambiente di ripristino (Winre.wim). Windows 11 24H2 e successivi si bloccano durante l'installazione: ricomincia da una ISO originale di Microsoft.",
+            );
+        }
         let target = Target::offline(&dir);
         let ordered = resetbase_first(items);
         let (rep, _undo) = apply::apply(&ordered, &target, sys, log);
