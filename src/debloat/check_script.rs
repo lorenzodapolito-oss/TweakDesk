@@ -61,7 +61,8 @@ fn generate() -> String {
             .map(act)
             .collect();
         list.push_str(&format!(
-            "    @{{ gruppo = {}; livello = {}; nome = {}; azioni = @(\n        {}\n    ) }}\n",
+            "    @{{ id = {}; gruppo = {}; livello = {}; nome = {}; azioni = @(\n        {}\n    ) }}\n",
+            q(i.id),
             q(i.group.title()),
             q(&format!("{:?}", i.level)),
             q(i.label),

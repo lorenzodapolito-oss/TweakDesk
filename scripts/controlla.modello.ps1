@@ -10,7 +10,9 @@
 param(
     [ValidateSet('Sicuro', 'Standard', 'Estremo', 'Tutto')]
     [string]$Livello = 'Estremo',
-    [string]$Resoconto = ''
+    [string]$Resoconto = '',
+    # elenco di voci separate da virgola (lo usa il tasto «Verifica debloat»): vince su -Livello
+    [string]$Solo = ''
 )
 $ErrorActionPreference = 'Stop'
 
@@ -111,11 +113,14 @@ $fino = if ($Livello -eq 'Tutto') { 4 } else { $ordine[$Livello] }
 $conta = @{ 'APPLICATA' = 0; 'PARZIALE' = 0; 'NON APPLICATA' = 0; 'NON VERIFICABILE' = 0 }
 $gruppo = ''
 
-Scrivi "Controllo TweakDesk, livello $Livello - $(Get-Date -Format 'dd/MM/yyyy HH:mm') - $([Environment]::OSVersion.Version)"
-Scrivi 'Le voci che non avevi selezionato in TweakDesk risultano non applicate: è normale.'
+$scelte = @($Solo -split ',' | Where-Object { $_ })
+$cosa = if ($scelte.Count) { "$($scelte.Count) voci scelte" } else { "livello $Livello" }
+Scrivi "Controllo TweakDesk, $cosa - $(Get-Date -Format 'dd/MM/yyyy HH:mm') - $([Environment]::OSVersion.Version)"
+if (-not $scelte.Count) { Scrivi 'Le voci che non avevi selezionato in TweakDesk risultano non applicate: è normale.' }
 
 foreach ($voce in $Voci) {
-    if ($ordine[$voce.livello] -gt $fino) { continue }
+    if ($scelte.Count) { if ($scelte -notcontains $voce.id) { continue } }
+    elseif ($ordine[$voce.livello] -gt $fino) { continue }
     if ($voce.gruppo -ne $gruppo) { $gruppo = $voce.gruppo; Scrivi ''; Scrivi "== $gruppo ==" 'Cyan' }
     $esiti = @(foreach ($a in $voce.azioni) {
         try { Controlla $a } catch { @{ esito = 'errore'; testo = "$($a.n): lettura non riuscita ($($_.Exception.Message))" } }

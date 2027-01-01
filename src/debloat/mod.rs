@@ -14,3 +14,4 @@ pub mod target;
 pub mod unattend;
 pub mod unlock;
 pub mod uup;
+pub mod verify;
