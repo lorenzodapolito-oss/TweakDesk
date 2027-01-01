@@ -76,6 +76,20 @@ pub(super) fn export(
     .map(|_| ())
 }
 
+/// Esporta un indice di `boot.wim`. Il 2 è il programma di installazione: va segnato come
+/// avviabile (`/Bootable`), altrimenti nel file nuovo nessuna immagine lo è e la ISO non parte.
+fn export_boot(sys: &dyn Sys, src: &Path, index: u32, dest: &Path) -> Result<(), String> {
+    let source = format!("/SourceImageFile:{}", src.display());
+    let number = format!("/SourceIndex:{index}");
+    let target = format!("/DestinationImageFile:{}", dest.display());
+    let compress = format!("/Compress:{}", Compression::Max.arg());
+    let mut args = vec!["/Export-Image", &source, &number, &target, &compress];
+    if index == 2 {
+        args.push("/Bootable");
+    }
+    dism(sys, &args).map(|_| ())
+}
+
 /// Sostituisce `old` con `new`. L'originale viene prima spostato da parte (`.tdbak`): se la
 /// sostituzione fallisce, si rimette com'era, così non resta mai senza nessuno dei due file.
 /// Prima veniva cancellato subito: un errore dopo quel punto perdeva boot.wim/install.wim.
@@ -224,11 +238,17 @@ pub(super) fn process_boot(
         }
         unmount(sys, &dir, true)?;
     }
+    // Senza pulizia né rimozione di indici non c'è niente da riesportare: il file salvato
+    // allo smontaggio resta com'è, con la sua immagine di avvio.
+    if !(plan.boot_clean || plan.boot_setup_only) {
+        log(Kind::Ok, "boot.wim pronto");
+        return Ok(());
+    }
     let new = work.join("boot_new.wim");
     let _ = fs::remove_file(&new);
     let indexes: &[u32] = if plan.boot_setup_only { &[2] } else { &[1, 2] };
     for i in indexes {
-        export(sys, &boot, *i, &new, Compression::Max)?;
+        export_boot(sys, &boot, *i, &new)?;
     }
     replace_file(&new, &boot)?;
     log(Kind::Ok, "boot.wim pronto");

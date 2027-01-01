@@ -548,9 +548,9 @@ pub const ITEMS: &[Item] = &[
         Delete("Logs\\CBS\\*"),
     ]),
     it("winsxs_deep", Pulizia, Estremo, "WinSxS: cache e cartelle temporanee (oltre DISM)", "Dopo questo il sistema non si potrà più aggiornare né riparare con DISM.", Both, &[
+        // Non WinSxS\\Temp né InstallTemp: dopo aver tolto funzionalità da un'immagine spenta
+        // contengono le operazioni che Windows completa durante l'installazione.
         Delete("WinSxS\\ManifestCache\\*"),
-        Delete("WinSxS\\Temp\\*"),
-        Delete("WinSxS\\InstallTemp\\*"),
         Delete("WinSxS\\Backup\\*"),
     ]),
 ];

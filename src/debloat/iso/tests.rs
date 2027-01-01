@@ -922,3 +922,24 @@ fn legacy_setup_is_written_into_boot_image() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn exported_boot_image_stays_bootable() {
+    let dir = std::env::temp_dir().join(format!("td_boot_{}", std::process::id()));
+    let (iso, work) = (dir.join("iso"), dir.join("work"));
+    std::fs::create_dir_all(iso.join("sources")).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(iso.join("sources/boot.wim"), "x").unwrap();
+    let mut p = plan(&dir);
+    (p.boot_clean, p.boot_bypass, p.boot_setup_only) = (false, false, true);
+    let sys = FakeSys::default();
+    let new = work.join("boot_new.wim");
+    sys.hooks.borrow_mut().push((
+        "/Export-Image".into(),
+        Box::new(move |_| std::fs::write(&new, "y").unwrap()),
+    ));
+    image::process_boot(&sys, &p, &iso, &work, false, &mut |_, _| {}).unwrap();
+    let c = sys.commands.borrow().join("\n");
+    assert!(c.contains("/SourceIndex:2") && c.contains("/Bootable"), "{c}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

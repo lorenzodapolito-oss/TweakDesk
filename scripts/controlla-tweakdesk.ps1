@@ -515,8 +515,6 @@ $Voci = @(
     ) }
     @{ id = 'winsxs_deep'; gruppo = 'Pulizia dell''immagine'; livello = 'Estremo'; nome = 'WinSxS: cache e cartelle temporanee (oltre DISM)'; azioni = @(
         @{ t = 'delete'; n = 'WinSxS\ManifestCache\*' }
-        @{ t = 'delete'; n = 'WinSxS\Temp\*' }
-        @{ t = 'delete'; n = 'WinSxS\InstallTemp\*' }
         @{ t = 'delete'; n = 'WinSxS\Backup\*' }
     ) }
 )
