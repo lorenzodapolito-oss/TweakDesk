@@ -3,6 +3,7 @@
 use crate::clean::sys::Sys;
 use crate::debloat::catalog::{Act, Group, Item, RegKind};
 use crate::debloat::target::{ps_quote, safe_join, Target};
+use crate::debloat::unlock;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -209,15 +210,13 @@ fn remove_tasks_offline(t: &Target, sys: &dyn Sys, path: &str) -> Result<bool, S
             for sub in ["Plain", "Logon", "Boot", "Maintenance"] {
                 // l'attività sta in uno solo di questi indici: gli altri non esistono
                 let key = t.map_key(&format!("{CACHE}\\{sub}\\{}", id.data))?;
-                let _ = sys.run("reg", &["delete", &key, "/f"]);
+                let _ = unlock::delete_key(sys, &key);
             }
             let key = t.map_key(&format!("{CACHE}\\Tasks\\{}", id.data))?;
-            sys.run("reg", &["delete", &key, "/f"])
-                .map_err(|e| format!("{name}: {e}"))?;
+            unlock::delete_key(sys, &key).map_err(|e| format!("{name}: {e}"))?;
         }
         if !values.is_empty() {
-            sys.run("reg", &["delete", &tree, "/f"])
-                .map_err(|e| format!("{name}: {e}"))?;
+            unlock::delete_key(sys, &tree).map_err(|e| format!("{name}: {e}"))?;
             changed = true;
         }
         let file = safe_join(&t.windows, &format!("System32\\Tasks{name}"))
@@ -451,12 +450,18 @@ fn run_act(act: &Act, t: &Target, sys: &dyn Sys, undo: &mut Journal) -> Result<b
                     undo.record(u);
                 }
             }
-            sys.run(
+            let written = sys.run(
                 "reg",
                 &reg_args(&k, "Start", "REG_DWORD", &start.to_string()),
-            )
-            .map(|_| true)
-            .map_err(|e| format!("{k}\\Start: {e}"))
+            );
+            match written {
+                Ok(_) => Ok(true),
+                // alcuni servizi (DPS, TrkWks…) nell'immagine sono protetti
+                Err(e) if t.is_offline() => unlock::set_dword(sys, &k, "Start", u32::from(*start))
+                    .map(|()| true)
+                    .map_err(|second| format!("{k}\\Start: {e} ({second})")),
+                Err(e) => Err(format!("{k}\\Start: {e}")),
+            }
         }
         Act::Task(path) => {
             if t.is_offline() {
@@ -1046,6 +1051,40 @@ mod tests {
         let c = sys.commands.borrow().join("\n");
         assert!(c.contains("TaskCache\\Tasks\\{123}"), "{c}");
         assert!(c.contains("TaskCache\\Tree\\A\\B"), "{c}");
+    }
+
+    #[test]
+    fn protected_services_in_an_image_are_written_after_taking_ownership() {
+        let sys = FakeSys::default();
+        let key = "HKLM\\zTD_SYSTEM\\ControlSet001\\Services\\TrkWks";
+        sys.add(key, "Start", "REG_DWORD", "0x2");
+        sys.failing.borrow_mut().push("reg add".into());
+        let t = Target::offline(Path::new("/mnt/img"));
+        let act = Act::Svc {
+            name: "TrkWks",
+            start: 4,
+        };
+        let mut save = |_: &[Undo]| {};
+        let mut journal = Journal {
+            steps: Vec::new(),
+            save: &mut save,
+        };
+        assert_eq!(run_act(&act, &t, &sys, &mut journal), Ok(true));
+        let c = sys.commands.borrow().join("\n");
+        assert!(c.contains("RtlAdjustPrivilege") && c.contains("SetValue('Start', 4"), "{c}");
+        assert!(c.contains("$path = 'zTD_SYSTEM\\ControlSet001\\Services\\TrkWks'"), "{c}");
+    }
+
+    #[test]
+    fn a_protected_task_key_is_unlocked_before_the_second_try() {
+        let sys = FakeSys::default();
+        sys.failing.borrow_mut().push("reg delete".into());
+        let key = "HKLM\\zTD_SOFTWARE\\Microsoft\\X";
+        assert!(unlock::delete_key(&sys, key).is_err());
+        let c = sys.commands.borrow().clone();
+        assert!(c.iter().any(|x| x.contains("Grant-Tree 'zTD_SOFTWARE\\Microsoft\\X'")));
+        assert_eq!(c.iter().filter(|x| x.starts_with("reg delete")).count(), 2);
+        assert!(unlock::set_dword(&sys, "HKLM\\SYSTEM\\X", "Start", 4).is_err());
     }
 
     #[test]

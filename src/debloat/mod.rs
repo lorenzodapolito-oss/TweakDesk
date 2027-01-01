@@ -10,4 +10,5 @@ pub mod postboot;
 pub mod ps;
 pub mod target;
 pub mod unattend;
+pub mod unlock;
 pub mod uup;
