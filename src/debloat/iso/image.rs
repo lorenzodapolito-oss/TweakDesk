@@ -76,20 +76,6 @@ pub(super) fn export(
     .map(|_| ())
 }
 
-/// Esporta un indice di `boot.wim`. Il 2 è il programma di installazione: va segnato come
-/// avviabile (`/Bootable`), altrimenti nel file nuovo nessuna immagine lo è e la ISO non parte.
-fn export_boot(sys: &dyn Sys, src: &Path, index: u32, dest: &Path) -> Result<(), String> {
-    let source = format!("/SourceImageFile:{}", src.display());
-    let number = format!("/SourceIndex:{index}");
-    let target = format!("/DestinationImageFile:{}", dest.display());
-    let compress = format!("/Compress:{}", Compression::Max.arg());
-    let mut args = vec!["/Export-Image", &source, &number, &target, &compress];
-    if index == 2 {
-        args.push("/Bootable");
-    }
-    dism(sys, &args).map(|_| ())
-}
-
 /// Sostituisce `old` con `new`. L'originale viene prima spostato da parte (`.tdbak`): se la
 /// sostituzione fallisce, si rimette com'era, così non resta mai senza nessuno dei due file.
 /// Prima veniva cancellato subito: un errore dopo quel punto perdeva boot.wim/install.wim.
@@ -126,93 +112,52 @@ pub(super) fn replace_file(new: &Path, old: &Path) -> Result<(), String> {
     }
 }
 
-/// Scrive nel registro di Setup le chiavi che saltano i controlli di TPM, Secure Boot, RAM…
-/// Ogni scrittura deve riuscire, e anche lo scaricamento del ramo: altrimenti è un errore.
-fn bypass_checks(sys: &dyn Sys, dir: &Path) -> Result<(), String> {
-    let hive = join_rel(dir, "Windows\\System32\\config\\SYSTEM");
-    sys.run("reg", &["load", "HKLM\\zTD_BOOT", &hive.to_string_lossy()])?;
-    let written = [
-        ("BypassTPMCheck", "Setup\\LabConfig"),
-        ("BypassSecureBootCheck", "Setup\\LabConfig"),
-        ("BypassRAMCheck", "Setup\\LabConfig"),
-        ("BypassCPUCheck", "Setup\\LabConfig"),
-        ("BypassStorageCheck", "Setup\\LabConfig"),
-        ("AllowUpgradesWithUnsupportedTPMOrCPU", "Setup\\MoSetup"),
-    ]
-    .iter()
-    .try_for_each(|(name, key)| {
-        let full = format!("HKLM\\zTD_BOOT\\{key}");
-        sys.run(
-            "reg",
-            &["add", &full, "/v", name, "/t", "REG_DWORD", "/d", "1", "/f"],
-        )
-        .map(|_| ())
-        .map_err(|e| format!("boot.wim: {name} non scritto: {e}"))
-    });
-    // Il ramo va scaricato anche se una scrittura è fallita.
-    let mut unloaded = Ok(());
-    for attempt in 0..5 {
-        unloaded = sys.run("reg", &["unload", "HKLM\\zTD_BOOT"]).map(|_| ());
-        if unloaded.is_ok() {
-            break;
-        }
-        if attempt < 4 {
-            std::thread::sleep(std::time::Duration::from_millis(400));
-        }
-    }
-    written?;
-    unloaded.map_err(|e| {
-        format!("boot.wim: il registro non si scarica (HKLM\\zTD_BOOT): {e}. Riavvia il PC e riprova")
-    })
-}
-
-/// Fa partire il programma di installazione precedente: quello nuovo di Windows 11 24H2+
-/// si blocca se `install.wim` non contiene l'ambiente di ripristino (Winre.wim).
-pub(super) fn use_legacy_setup(boot_dir: &Path) -> Result<(), String> {
-    let sys32 = boot_dir.join("Windows").join("System32");
-    fs::create_dir_all(&sys32).map_err(|e| format!("{}: {e}", sys32.display()))?;
-    let f = sys32.join("winpeshl.ini");
-    fs::write(
-        &f,
-        "[LaunchApps]\r\n%SYSTEMDRIVE%\\sources\\setup.exe, /legacy\r\n",
-    )
-    .map_err(|e| format!("{}: {e}", f.display()))
-}
-
-/// Modifica `boot.wim`: pulizia, salto dei controlli e, senza WinRE, vecchio Setup.
+/// Modifica `boot.wim`: pulizia e salto dei controlli di installazione.
 pub(super) fn process_boot(
     sys: &dyn Sys,
     plan: &Plan,
     iso: &Path,
     work: &Path,
-    legacy_setup: bool,
     log: &mut dyn FnMut(Kind, &str),
 ) -> Result<(), String> {
     let boot = iso.join("sources").join("boot.wim");
     if !boot.is_file() {
-        if legacy_setup {
-            return Err("boot.wim non trovato: senza di esso la ISO senza WinRE non si installa".into());
-        }
         log(Kind::Warn, "boot.wim non trovato: salto");
         return Ok(());
     }
-    if !(legacy_setup || plan.boot_clean || plan.boot_bypass || plan.boot_setup_only) {
+    if !(plan.boot_clean || plan.boot_bypass || plan.boot_setup_only) {
         return Ok(());
     }
-    if legacy_setup || plan.boot_clean || plan.boot_bypass {
+    if plan.boot_clean || plan.boot_bypass {
         let dir = work.join("mnt_boot");
         log(Kind::Info, "boot.wim: monto l'immagine Setup (indice 2)…");
         mount(sys, &boot, 2, &dir)?;
         let r: Result<(), String> = (|| {
-            if legacy_setup {
-                use_legacy_setup(&dir)?;
-                log(
-                    Kind::Ok,
-                    "boot.wim: senza WinRE, l'installazione userà il programma precedente",
-                );
-            }
             if plan.boot_bypass {
-                bypass_checks(sys, &dir)?;
+                let hive = join_rel(&dir, "Windows\\System32\\config\\SYSTEM");
+                sys.run("reg", &["load", "HKLM\\zTD_BOOT", &hive.to_string_lossy()])?;
+                for (name, key) in [
+                    ("BypassTPMCheck", "Setup\\LabConfig"),
+                    ("BypassSecureBootCheck", "Setup\\LabConfig"),
+                    ("BypassRAMCheck", "Setup\\LabConfig"),
+                    ("BypassCPUCheck", "Setup\\LabConfig"),
+                    ("BypassStorageCheck", "Setup\\LabConfig"),
+                    ("AllowUpgradesWithUnsupportedTPMOrCPU", "Setup\\MoSetup"),
+                ] {
+                    let full = format!("HKLM\\zTD_BOOT\\{key}");
+                    let _ = sys.run(
+                        "reg",
+                        &["add", &full, "/v", name, "/t", "REG_DWORD", "/d", "1", "/f"],
+                    );
+                }
+                for attempt in 0..5 {
+                    if sys.run("reg", &["unload", "HKLM\\zTD_BOOT"]).is_ok() {
+                        break;
+                    }
+                    if attempt < 4 {
+                        std::thread::sleep(std::time::Duration::from_millis(400));
+                    }
+                }
                 log(Kind::Ok, "boot.wim: controlli di installazione disattivati");
             }
             if plan.boot_clean {
@@ -238,17 +183,11 @@ pub(super) fn process_boot(
         }
         unmount(sys, &dir, true)?;
     }
-    // Senza pulizia né rimozione di indici non c'è niente da riesportare: il file salvato
-    // allo smontaggio resta com'è, con la sua immagine di avvio.
-    if !(plan.boot_clean || plan.boot_setup_only) {
-        log(Kind::Ok, "boot.wim pronto");
-        return Ok(());
-    }
     let new = work.join("boot_new.wim");
     let _ = fs::remove_file(&new);
     let indexes: &[u32] = if plan.boot_setup_only { &[2] } else { &[1, 2] };
     for i in indexes {
-        export_boot(sys, &boot, *i, &new)?;
+        export(sys, &boot, *i, &new, Compression::Max)?;
     }
     replace_file(&new, &boot)?;
     log(Kind::Ok, "boot.wim pronto");
@@ -349,7 +288,7 @@ pub(super) fn process_install(
     work: &Path,
     items: &[&Item],
     log: &mut dyn FnMut(Kind, &str),
-) -> Result<bool, String> {
+) -> Result<(), String> {
     let sources = iso.join("sources");
     let wim = sources.join("install.wim");
     let esd = sources.join("install.esd");
@@ -373,7 +312,6 @@ pub(super) fn process_install(
     };
 
     let upd = stage_updates(plan, work)?;
-    let mut no_winre = false;
     for (n, idx) in indexes.iter().enumerate() {
         let dir = work.join(format!("mnt_{idx}"));
         log(
@@ -406,8 +344,6 @@ pub(super) fn process_install(
                 rep.done, rep.skipped, rep.failed
             ),
         );
-        let sys32 = dir.join("Windows").join("System32");
-        no_winre |= sys32.is_dir() && !sys32.join("Recovery").join("Winre.wim").is_file();
         if plan.compact_registry {
             match apply::compact_hives(&target, sys, work) {
                 Ok(c) => log(Kind::Ok, &format!("Registro compattato ({c} rami)")),
@@ -455,15 +391,15 @@ pub(super) fn process_install(
     } else {
         wim.clone()
     };
-    // Prima la sostituzione (se non riesce resta l'originale), poi via l'altro formato.
+    for old in [&wim, &esd] {
+        if old.exists() {
+            fs::remove_file(old).map_err(|e| format!("{}: {e}", old.display()))?;
+        }
+    }
+    if src != wim {
+        let _ = fs::remove_file(&src);
+    }
     replace_file(&new, &dest)?;
-    let other = if dest == wim { &esd } else { &wim };
-    if other.exists() {
-        fs::remove_file(other).map_err(|e| format!("{}: {e}", other.display()))?;
-    }
-    if src != wim && src != esd {
-        let _ = fs::remove_file(&src); // WIM temporaneo ricavato da install.esd
-    }
     log(
         Kind::Ok,
         &format!(
@@ -472,7 +408,7 @@ pub(super) fn process_install(
                 .map_or(String::new(), |n| n.to_string_lossy().to_string())
         ),
     );
-    Ok(no_winre)
+    Ok(())
 }
 
 /// Toglie file inutili dalla radice della ISO.
@@ -513,18 +449,12 @@ pub fn process(
     log: &mut dyn FnMut(Kind, &str),
 ) -> Result<(), String> {
     let items = selected_items(&plan.items)?;
-    let no_winre = process_install(sys, plan, iso, work, &items, log)?;
+    process_install(sys, plan, iso, work, &items, log)?;
     if plan.output != Output::Iso {
-        if no_winre {
-            log(
-                Kind::Warn,
-                "L'immagine non ha WinRE: su Windows 11 24H2+ il programma di installazione nuovo si blocca. Crea il file .iso, oppure durante l'installazione scegli «Versione precedente del programma di installazione».",
-            );
-        }
         // boot.wim, i file da togliere e autounattend.xml riguardano solo una ISO avviabile.
         return Ok(());
     }
-    process_boot(sys, plan, iso, work, no_winre, log)?;
+    process_boot(sys, plan, iso, work, log)?;
     if plan.delete_files {
         let removed = delete_iso_files(iso, &plan.keep_langs);
         log(

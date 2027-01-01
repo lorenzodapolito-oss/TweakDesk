@@ -2,7 +2,6 @@
 
 use crate::clean::engine::RealEnv;
 use crate::clean::sys::{RealSys, Sys};
-use crate::debloat::verify;
 use crate::debloat::apply::{self, Kind};
 use crate::debloat::catalog::{items_for, Group, Item, Level, QUIET};
 use crate::debloat::iso::{self, Compression, Edition, IsoMethod, Output, Plan};
@@ -145,9 +144,9 @@ impl DebloatPanel {
             compression: Compression::Max,
             updates: Vec::new(),
             uup_zip: String::new(),
-            boot_clean: false,
+            boot_clean: true,
             boot_bypass: true,
-            boot_setup_only: false,
+            boot_setup_only: true,
             delete_files: true,
             compact_registry: false,
             delete_work: true,
@@ -555,39 +554,6 @@ impl DebloatPanel {
             iso::stop_and_clean(&RealSys, &plan, &mut |k, m| {
                 let _ = tx.send(Event::Log(k, m.to_string()));
             });
-        });
-    }
-
-    /// Controlla su questo Windows le voci spuntate nella scheda ISO e apre il resoconto.
-    fn verify_debloat(&mut self, ctx: &egui::Context) {
-        let ids: Vec<&'static str> = Self::chosen(&self.iso_items, true)
-            .iter()
-            .map(|i| i.id)
-            .collect();
-        self.say(
-            theme::LOG_INFO,
-            format!(
-                "Verifico {} voci su questo Windows (può richiedere qualche minuto)…",
-                ids.len()
-            ),
-        );
-        self.spawn(ctx, move |tx| {
-            let log = |k: Kind, m: String| {
-                let _ = tx.send(Event::Log(k, m));
-            };
-            match verify::run(&RealSys, &ids, &app_dir()) {
-                Ok((report, lines)) => {
-                    for (k, m) in lines {
-                        log(k, m);
-                    }
-                    log(
-                        Kind::Info,
-                        format!("Resoconto salvato in {}", report.display()),
-                    );
-                    let _ = std::process::Command::new("notepad").arg(&report).spawn();
-                }
-                Err(e) => log(Kind::Err, format!("Verifica non riuscita: {e}")),
-            }
         });
     }
 
@@ -1017,25 +983,9 @@ impl DebloatPanel {
                 Output::Iso => "Crea la ISO",
                 Output::Wim => "Crea il file",
             };
-            ui.horizontal_wrapped(|ui| {
-                if Self::big_button(ui, label, theme::DOWNLOAD, ready) {
-                    self.build_iso(ctx);
-                }
-                let can_verify = !self.busy
-                    && self.is_admin
-                    && !Self::chosen(&self.iso_items, true).is_empty();
-                if Self::big_button(ui, "Verifica debloat", theme::INSTALL, can_verify) {
-                    self.verify_debloat(ctx);
-                }
-            });
-            ui.label(
-                RichText::new(
-                    "«Verifica debloat» controlla le voci spuntate sul Windows che stai usando, \
-                     non dentro il file ISO: usalo sul PC installato. Non modifica niente.",
-                )
-                .small()
-                .color(theme::MUTED),
-            );
+            if Self::big_button(ui, label, theme::DOWNLOAD, ready) {
+                self.build_iso(ctx);
+            }
             if self.editions.is_empty() {
                 ui.label(RichText::new("Prima leggi le edizioni della ISO.").color(theme::MUTED));
             }

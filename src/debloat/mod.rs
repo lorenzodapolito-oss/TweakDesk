@@ -2,8 +2,6 @@
 
 pub mod apply;
 pub mod catalog;
-#[cfg(test)]
-mod check_script;
 pub mod iso;
 pub mod netfix;
 pub mod panel;
@@ -12,6 +10,4 @@ pub mod postboot;
 pub mod ps;
 pub mod target;
 pub mod unattend;
-pub mod unlock;
 pub mod uup;
-pub mod verify;

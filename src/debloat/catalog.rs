@@ -521,7 +521,7 @@ pub const ITEMS: &[Item] = &[
         Feature("Printing-XPSServices-Features"),
     ]),
     it("fax", Componenti, Estremo, "Fax e scanner di Windows", "", Both, &[Feature("FaxServicesClientPackage")]),
-    it("winre", Componenti, Estremo, "Ambiente di ripristino (WinRE)", "Senza WinRE non funzionano «Ripristina il PC» e la riparazione all'avvio. Su Windows 11 24H2+ crea il file .iso: TweakDesk fa partire il vecchio programma di installazione.", IsoOnly, &[Delete("System32\\Recovery\\Winre.wim")]),
+    it("winre", Componenti, Estremo, "Ambiente di ripristino (WinRE)", "Senza WinRE non funzionano «Ripristina il PC» e la riparazione all'avvio.", IsoOnly, &[Delete("System32\\Recovery\\Winre.wim")]),
     // ---------- Componenti: Extra (non nel pulsante "Estremo", solo singolarmente) ----------
     it("lang_extra", Componenti, Extra, "Riconoscimento vocale, scrittura a mano, OCR e sintesi vocale", "", Both, &[
         Capability("Language.Handwriting"),
@@ -548,9 +548,9 @@ pub const ITEMS: &[Item] = &[
         Delete("Logs\\CBS\\*"),
     ]),
     it("winsxs_deep", Pulizia, Estremo, "WinSxS: cache e cartelle temporanee (oltre DISM)", "Dopo questo il sistema non si potrà più aggiornare né riparare con DISM.", Both, &[
-        // Non WinSxS\\Temp né InstallTemp: dopo aver tolto funzionalità da un'immagine spenta
-        // contengono le operazioni che Windows completa durante l'installazione.
         Delete("WinSxS\\ManifestCache\\*"),
+        Delete("WinSxS\\Temp\\*"),
+        Delete("WinSxS\\InstallTemp\\*"),
         Delete("WinSxS\\Backup\\*"),
     ]),
 ];
