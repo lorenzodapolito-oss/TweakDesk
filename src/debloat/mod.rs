@@ -2,6 +2,8 @@
 
 pub mod apply;
 pub mod catalog;
+#[cfg(test)]
+mod check_script;
 pub mod iso;
 pub mod netfix;
 pub mod panel;
