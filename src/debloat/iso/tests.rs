@@ -850,3 +850,13 @@ fn low_disk_space_stops_before_copying() {
     assert!(build(&sys, &p, &mut |_, _| {}).is_ok());
     let _ = fs::remove_dir_all(&d);
 }
+
+#[test]
+fn a_failed_build_still_removes_the_work_folder() {
+    let d = tmp("failclean");
+    let (sys, p) = full_env(&d, true);
+    sys.failing.borrow_mut().push("/Commit".into());
+    assert!(build(&sys, &p, &mut |_, _| {}).is_err());
+    assert!(!paths::safe_root(&p.work).join(WORK_SUB).exists());
+    let _ = fs::remove_dir_all(&d);
+}

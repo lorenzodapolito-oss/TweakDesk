@@ -6,6 +6,7 @@
 //! (`build`, `stop_and_clean`). Le operazioni su WIM/DISM sono in `image`, la creazione della ISO
 //! e gli strumenti del Windows ADK in `create`. I test sono in `tests`.
 
+mod cleanup;
 mod create;
 mod image;
 #[cfg(test)]
@@ -312,11 +313,41 @@ pub fn build(sys: &dyn Sys, plan: &Plan, log: &mut dyn FnMut(Kind, &str)) -> Res
     paths::check_space(sys, &root, iso_size.saturating_mul(3))?;
     let iso = work.join("iso");
     let _ = dism(sys, &["/Cleanup-Wim"]);
-    if work.exists() {
-        fs::remove_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
-    }
+    cleanup::remove_work(sys, &work)?;
     fs::create_dir_all(&iso).map_err(|e| format!("{}: {e}", iso.display()))?;
 
+    let result = produce(sys, plan, &iso, &work, log);
+    // La pulizia si fa anche se la creazione è fallita.
+    if result.is_err() {
+        cleanup::discard_mounts(sys, &work);
+        let _ = dism(sys, &["/Cleanup-Wim"]);
+    }
+    if plan.delete_work {
+        match cleanup::remove_work(sys, &work) {
+            Ok(()) => log(Kind::Ok, "Cartella di lavoro cancellata"),
+            Err(e) => log(Kind::Warn, &format!("Cartella di lavoro non cancellata: {e}")),
+        }
+    }
+    result?;
+    let fatto = plan
+        .iso_out
+        .file_name()
+        .map_or(String::new(), |n| n.to_string_lossy().to_string());
+    log(
+        Kind::Ok,
+        &format!("{fatto} pronto: {}", plan.iso_out.display()),
+    );
+    Ok(())
+}
+
+/// Copia la ISO in `iso`, la modifica e scrive il risultato. La pulizia la fa `build`.
+fn produce(
+    sys: &dyn Sys,
+    plan: &Plan,
+    iso: &Path,
+    work: &Path,
+    log: &mut dyn FnMut(Kind, &str),
+) -> Result<(), String> {
     log(Kind::Info, "Monto la ISO e copio i file…");
     let q = ps_quote(&plan.iso_in.to_string_lossy());
     let letter = parse_drive_letter(
@@ -347,15 +378,11 @@ pub fn build(sys: &dyn Sys, plan: &Plan, log: &mut dyn FnMut(Kind, &str)) -> Res
         &["-R", &format!("{}\\*", iso.display()), "/S", "/D"],
     );
 
-    let r = process(sys, plan, &iso, &work, log);
-    if let Err(e) = r {
-        let _ = dism(sys, &["/Cleanup-Wim"]);
-        return Err(e);
-    }
+    process(sys, plan, iso, work, log)?;
     match plan.output {
         Output::Iso => {
             log(Kind::Info, "Creo la ISO avviabile…");
-            build_iso_file(sys, plan, &iso, log)?;
+            build_iso_file(sys, plan, iso, log)?;
         }
         Output::Wim => {
             let name = if plan.compression == Compression::Esd {
@@ -373,17 +400,6 @@ pub fn build(sys: &dyn Sys, plan: &Plan, log: &mut dyn FnMut(Kind, &str)) -> Res
             }
         }
     }
-    if plan.delete_work {
-        let _ = fs::remove_dir_all(&work);
-    }
-    let fatto = plan
-        .iso_out
-        .file_name()
-        .map_or(String::new(), |n| n.to_string_lossy().to_string());
-    log(
-        Kind::Ok,
-        &format!("{fatto} pronto: {}", plan.iso_out.display()),
-    );
     Ok(())
 }
 
@@ -431,13 +447,13 @@ pub fn stop_and_clean(sys: &dyn Sys, plan: &Plan, log: &mut dyn FnMut(Kind, &str
         // Un processo appena fermato può restare per un istante aggrappato alla cartella
         // (l'antivirus che lo stava scandendo, per esempio): un paio di tentativi con una
         // breve attesa bastano di solito.
-        let mut result = fs::remove_dir_all(&work);
+        let mut result = cleanup::remove_work(sys, &work);
         for _ in 0..2 {
             if result.is_ok() {
                 break;
             }
             std::thread::sleep(CLEAN_RETRY_DELAY);
-            result = fs::remove_dir_all(&work);
+            result = cleanup::remove_work(sys, &work);
         }
         match result {
             Ok(()) => log(
